@@ -405,12 +405,14 @@ function deterministicInteractionExtract(rawContent: string, todayIso: string) {
     competitors: [],
     nextSteps: promises.map((p) => p.title),
     promises,
+    // Keyword fallback cannot verify anything: store as a low-confidence AI inference
+    // for human review (audit finding S4; previously labelled a verified fact).
     memories: [
       {
-        memoryType: 'verified_fact',
+        memoryType: 'ai_inference',
         category: hasNegative ? 'risk' : 'requirement',
         content: rawContent.slice(0, 180),
-        confidence: 85,
+        confidence: 40,
       },
     ],
   };

@@ -1,5 +1,7 @@
+import { sql } from 'drizzle-orm';
 import {
   boolean,
+  check,
   index,
   integer,
   jsonb,
@@ -203,6 +205,8 @@ export const contacts = pgTable(
     sentiment: text('sentiment').notNull().default('neutral'), // 'positive' | 'neutral' | 'cautious' | 'negative'
     preferredLanguage: text('preferred_language').notNull().default('en'),
     isPrimary: boolean('is_primary').notNull().default(false),
+    relationshipStrength: text('relationship_strength').notNull().default('unknown'),
+    // 'strong' | 'moderate' | 'weak' | 'unknown' — strength of OUR relationship with this person
     notes: text('notes'),
     deletedAt: timestamp('deleted_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -211,6 +215,43 @@ export const contacts = pgTable(
   (t) => [
     index('idx_contacts_tenant').on(t.tenantId),
     index('idx_contacts_account').on(t.accountId),
+  ]
+);
+
+export const contactRelationships = pgTable(
+  'contact_relationships',
+  {
+    id: serial('id').primaryKey(),
+    tenantId: integer('tenant_id')
+      .references(() => tenants.id, { onDelete: 'cascade' })
+      .notNull(),
+    accountId: integer('account_id')
+      .references(() => accounts.id, { onDelete: 'cascade' })
+      .notNull(),
+    fromContactId: integer('from_contact_id')
+      .references(() => contacts.id, { onDelete: 'cascade' })
+      .notNull(),
+    toContactId: integer('to_contact_id')
+      .references(() => contacts.id, { onDelete: 'cascade' })
+      .notNull(),
+    relationshipType: text('relationship_type').notNull(),
+    // 'reports_to' | 'works_with' | 'influences' | 'sponsors' | 'blocks'  (directed: from -> to)
+    notes: text('notes'),
+    createdByUserId: integer('created_by_user_id').references(() => users.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (t) => [
+    uniqueIndex('uq_contact_relationships_edge').on(
+      t.tenantId,
+      t.fromContactId,
+      t.toContactId,
+      t.relationshipType
+    ),
+    index('idx_contact_relationships_account').on(t.tenantId, t.accountId),
+    check('chk_contact_relationships_no_self', sql`${t.fromContactId} <> ${t.toContactId}`),
   ]
 );
 
@@ -342,6 +383,7 @@ export const interactions = pgTable(
   (t) => [
     index('idx_interactions_tenant').on(t.tenantId),
     index('idx_interactions_account').on(t.accountId),
+    index('idx_interactions_tenant_account_occurred').on(t.tenantId, t.accountId, t.occurredAt),
   ]
 );
 
@@ -367,9 +409,12 @@ export const commitments = pgTable(
     title: text('title').notNull(),
     description: text('description'),
     dueDate: text('due_date').notNull(), // YYYY-MM-DD
-    status: text('status').notNull().default('open'), // 'open' | 'at_risk' | 'overdue' | 'completed' | 'cancelled'
+    status: text('status').notNull().default('open'),
+    // 'proposed' (AI-extracted, awaiting review) | 'open' | 'at_risk' | 'overdue' | 'completed' | 'cancelled'
+    source: text('source').notNull().default('manual'), // 'manual' | 'ai_extraction' | 'copilot'
     sourceQuote: text('source_quote'),
     completionEvidence: text('completion_evidence'),
+    cancelReason: text('cancel_reason'),
     completedAt: timestamp('completed_at'),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -378,6 +423,7 @@ export const commitments = pgTable(
     index('idx_commitments_tenant').on(t.tenantId),
     index('idx_commitments_account').on(t.accountId),
     index('idx_commitments_tenant_status').on(t.tenantId, t.status),
+    index('idx_commitments_tenant_account_due').on(t.tenantId, t.accountId, t.dueDate),
   ]
 );
 
@@ -529,7 +575,10 @@ export const auditLogs = pgTable(
     summary: text('summary').notNull(),
     createdAt: timestamp('created_at').defaultNow().notNull(),
   },
-  (t) => [index('idx_audit_logs_tenant').on(t.tenantId)]
+  (t) => [
+    index('idx_audit_logs_tenant').on(t.tenantId),
+    index('idx_audit_logs_tenant_entity').on(t.tenantId, t.entityType, t.entityId),
+  ]
 );
 
 export const aiExecutionLogs = pgTable(

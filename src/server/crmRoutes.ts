@@ -26,6 +26,15 @@ import {
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
 import { provisionTenantWorkspace, syncFirebaseUser } from './workspace.ts';
+import { requirePermission } from './permissions.ts';
+import { resolveTenantContext, writeAuditLog, type TenantContext } from './context.ts';
+import { decorateCommitments, registerCustomer360Routes } from './customer360.ts';
+import { findActiveAccount, validateLinkedRecords } from './recordGuards.ts';
+import {
+  deriveCommitmentStatus,
+  isOutstandingCommitment,
+  validateCommitmentTransition,
+} from './ledger.ts';
 import {
   extractInteractionIntelligence,
   generateExecutiveBriefing,
@@ -35,17 +44,7 @@ import {
 
 export const crmRouter = Router();
 crmRouter.use(requireAuth);
-
-interface TenantContext {
-  userId: number;
-  uid: string;
-  email: string;
-  fullName: string;
-  tenantId: number;
-  organisationId: number | null;
-  roleSlug: string;
-  permissions: string[];
-}
+registerCustomer360Routes(crmRouter);
 
 function isSafeHttpUrl(url: string | undefined | null): boolean {
   if (!url) return true;
@@ -67,67 +66,6 @@ function isSafeHttpUrl(url: string | undefined | null): boolean {
     return true;
   } catch {
     return false;
-  }
-}
-
-async function resolveTenantContext(
-  req: AuthRequest,
-  res: Response
-): Promise<TenantContext | null> {
-  const fbUser = req.user!;
-  const dbUser = await syncFirebaseUser({
-    uid: fbUser.uid,
-    email: fbUser.email ?? 'user@mymark.app',
-    name: fbUser.name,
-    picture: fbUser.picture,
-  });
-
-  if (!dbUser.tenantId) {
-    res.status(409).json({ error: 'Workspace onboarding required before accessing CRM data.' });
-    return null;
-  }
-
-  let roleSlug = 'rep';
-  let permissions: string[] = [];
-  if (dbUser.roleId) {
-    const [role] = await db.select().from(roles).where(eq(roles.id, dbUser.roleId)).limit(1);
-    if (role) {
-      roleSlug = role.slug;
-      permissions = role.permissions;
-    }
-  }
-
-  return {
-    userId: dbUser.id,
-    uid: dbUser.uid,
-    email: dbUser.email,
-    fullName: dbUser.fullName,
-    tenantId: dbUser.tenantId,
-    organisationId: dbUser.organisationId,
-    roleSlug,
-    permissions,
-  };
-}
-
-async function writeAuditLog(
-  ctx: TenantContext,
-  action: string,
-  entityType: string,
-  entityId: number | null,
-  summary: string
-) {
-  try {
-    await db.insert(auditLogs).values({
-      tenantId: ctx.tenantId,
-      actorUserId: ctx.userId,
-      actorEmail: ctx.email,
-      action,
-      entityType,
-      entityId,
-      summary,
-    });
-  } catch (err) {
-    console.error('Audit log write failed:', err);
   }
 }
 
@@ -372,6 +310,7 @@ crmRouter.patch('/workspace', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'workspace:manage')) return;
 
     const parsed = workspacePatchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -445,6 +384,7 @@ crmRouter.get('/dashboard', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const today = new Date().toISOString().slice(0, 10);
 
@@ -490,15 +430,18 @@ crmRouter.get('/dashboard', async (req: AuthRequest, res) => {
     const overdueTasks = openTasks.filter((t) => t.dueDate < today);
     const followUpsDue = openTasks.filter((t) => t.dueDate <= today);
 
-    const openCommitments = comRows.filter(
-      (c) => c.status !== 'completed' && c.status !== 'cancelled'
-    );
+    // Proposed (AI-extracted, unreviewed) and cancelled commitments are not counted as work.
+    const activeAccountIds = new Set(accRows.map((a) => a.id));
+    const liveCommitments = comRows.filter((c) => activeAccountIds.has(c.accountId));
+    const openCommitments = liveCommitments.filter((c) => isOutstandingCommitment(c.status));
     const overdueCommitments = openCommitments.filter(
-      (c) => c.status === 'overdue' || c.dueDate < today
+      (c) => deriveCommitmentStatus(c.status, c.dueDate, today) === 'overdue'
     );
-    const completedCommitments = comRows.filter((c) => c.status === 'completed');
+    const proposedCommitments = liveCommitments.filter((c) => c.status === 'proposed');
+    const completedCommitments = liveCommitments.filter((c) => c.status === 'completed');
+    const ratedCommitments = openCommitments.length + completedCommitments.length;
     const commitmentCompletionRate =
-      comRows.length > 0 ? Math.round((completedCommitments.length / comRows.length) * 100) : 100;
+      ratedCommitments > 0 ? Math.round((completedCommitments.length / ratedCommitments) * 100) : 100;
 
     const avgHealthScore =
       accRows.length > 0
@@ -529,6 +472,7 @@ crmRouter.get('/dashboard', async (req: AuthRequest, res) => {
         overdueTasks: overdueTasks.length,
         openCommitments: openCommitments.length,
         overdueCommitments: overdueCommitments.length,
+        proposedCommitments: proposedCommitments.length,
         commitmentCompletionRate,
         avgHealthScore,
       },
@@ -538,7 +482,7 @@ crmRouter.get('/dashboard', async (req: AuthRequest, res) => {
         .slice(0, 5),
       urgentCommitments: openCommitments.slice(0, 6).map((c) => ({
         ...c,
-        status: c.dueDate < today && c.status === 'open' ? 'overdue' : c.status,
+        status: deriveCommitmentStatus(c.status, c.dueDate, today),
         accountName: accMap.get(c.accountId) ?? 'Account',
       })),
       upcomingTasks: openTasks.slice(0, 6).map((t) => ({
@@ -565,6 +509,7 @@ crmRouter.get('/ai/briefing', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const aiContext = await buildTenantAiContext(ctx);
     const { result, model, status, latencyMs } = await generateExecutiveBriefing(aiContext);
@@ -603,6 +548,7 @@ crmRouter.post('/ai/copilot', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const parsed = copilotSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -650,6 +596,7 @@ crmRouter.get('/search', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const q = String(req.query['q'] ?? '').trim();
     if (!q) {
@@ -744,6 +691,7 @@ crmRouter.get('/accounts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const [accRows, oppRows, comRows, conRows] = await Promise.all([
       db
@@ -764,9 +712,7 @@ crmRouter.get('/accounts', async (req: AuthRequest, res) => {
 
     const enriched = accRows.map((a) => {
       const openOpps = oppRows.filter((o) => o.accountId === a.id && o.status === 'open');
-      const openComs = comRows.filter(
-        (c) => c.accountId === a.id && c.status !== 'completed' && c.status !== 'cancelled'
-      );
+      const openComs = comRows.filter((c) => c.accountId === a.id && isOutstandingCommitment(c.status));
       const countContacts = conRows.filter((c) => c.accountId === a.id).length;
       return {
         ...a,
@@ -805,6 +751,7 @@ crmRouter.post('/accounts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const parsed = createAccountSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -873,6 +820,7 @@ crmRouter.get('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const accountId = Number(req.params['id']);
     if (!Number.isInteger(accountId) || accountId <= 0) {
@@ -897,7 +845,7 @@ crmRouter.get('/accounts/:id', async (req: AuthRequest, res) => {
       return;
     }
 
-    const [conRows, oppRows, intRows, comRows, taskRows, memRows, mapRows] = await Promise.all([
+    const [conRows, oppRows, intRows, comRows, taskRows, memRows, mapRows, userRows] = await Promise.all([
       db
         .select()
         .from(contacts)
@@ -964,14 +912,17 @@ crmRouter.get('/accounts/:id', async (req: AuthRequest, res) => {
             eq(externalRecordMappings.localId, accountId)
           )
         ),
+      db.select({ id: users.id, fullName: users.fullName }).from(users).where(eq(users.tenantId, ctx.tenantId)),
     ]);
+    const userNames = new Map(userRows.map((u) => [u.id, u.fullName]));
+    const todayIso = new Date().toISOString().slice(0, 10);
 
     res.json({
       account,
       contacts: conRows,
       opportunities: oppRows.map((o) => ({ ...o, accountName: account.name })),
       interactions: intRows.map((i) => ({ ...i, accountName: account.name })),
-      commitments: comRows.map((c) => ({ ...c, accountName: account.name })),
+      commitments: decorateCommitments(comRows, userNames, todayIso).map((c) => ({ ...c, accountName: account.name })),
       tasks: taskRows.map((t) => ({ ...t, accountName: account.name })),
       memories: memRows,
       externalMappings: mapRows,
@@ -997,6 +948,7 @@ crmRouter.patch('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = patchAccountSchema.safeParse(req.body);
@@ -1034,6 +986,7 @@ crmRouter.delete('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const accountId = Number(req.params['id']);
     if (!Number.isInteger(accountId)) {
@@ -1078,6 +1031,7 @@ const createContactSchema = z.object({
   sentiment: z.enum(['positive', 'neutral', 'cautious', 'negative']).default('neutral'),
   preferredLanguage: z.string().max(20).default('en'),
   isPrimary: z.boolean().default(false),
+  relationshipStrength: z.enum(['strong', 'moderate', 'weak', 'unknown']).default('unknown'),
   notes: z.string().max(500).optional(),
 });
 
@@ -1085,6 +1039,7 @@ crmRouter.post('/accounts/:id/contacts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'contacts:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createContactSchema.safeParse(req.body);
@@ -1093,11 +1048,7 @@ crmRouter.post('/accounts/:id/contacts', async (req: AuthRequest, res) => {
       return;
     }
 
-    const [acc] = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
-      .limit(1);
+    const acc = await findActiveAccount(ctx.tenantId, accountId);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
       return;
@@ -1153,6 +1104,7 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'interactions:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createInteractionSchema.safeParse(req.body);
@@ -1161,13 +1113,20 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
       return;
     }
 
-    const [acc] = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
-      .limit(1);
+    const acc = await findActiveAccount(ctx.tenantId, accountId);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId,
+      contactId: parsed.data.contactId ?? null,
+      opportunityId: parsed.data.opportunityId ?? null,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
       return;
     }
 
@@ -1189,6 +1148,7 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
       content: string;
       confidence: number;
     }> = [];
+    let aiLog: { model: string; status: string; latencyMs: number } | null = null;
 
     if (parsed.data.autoExtractIntelligence) {
       const extraction = await extractInteractionIntelligence({
@@ -1215,97 +1175,108 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
       };
       extractedPromises = extraction.extracted.promises ?? [];
       extractedMemories = extraction.extracted.memories ?? [];
-
-      await db.insert(aiExecutionLogs).values({
-        tenantId: ctx.tenantId,
-        userId: ctx.userId,
-        feature: 'interaction_extract',
-        model: extraction.model,
-        status: extraction.status,
-        latencyMs: extraction.latencyMs,
-      });
+      aiLog = { model: extraction.model, status: extraction.status, latencyMs: extraction.latencyMs };
     }
 
-    const [created] = await db
-      .insert(interactions)
-      .values({
-        tenantId: ctx.tenantId,
-        accountId,
-        contactId: parsed.data.contactId ?? null,
-        opportunityId: parsed.data.opportunityId ?? null,
-        ownerUserId: ctx.userId,
-        channel: parsed.data.channel,
-        subject: parsed.data.subject.trim(),
-        rawContent: parsed.data.rawContent.trim(),
-        originalLanguage: detectedLanguage,
-        sentiment,
-        extractedSummary: summary,
-        extractedSignals: signals,
-        provenanceSource: parsed.data.provenanceSource,
-        consentVerified: parsed.data.consentVerified,
-        occurredAt: new Date(),
-      })
-      .returning();
+    const MEMORY_CATEGORIES = ['requirement', 'preference', 'objection', 'agreement', 'buying_signal', 'risk'];
 
-    // Update account lastInteractionAt
-    await db
-      .update(accounts)
-      .set({ lastInteractionAt: new Date(), updatedAt: new Date() })
-      .where(eq(accounts.id, accountId));
+    // One transaction: interaction, account timestamp, proposed commitments and memories
+    // are written together or not at all (audit finding S5).
+    const { created, createdCommitments, createdMemories } = await db.transaction(async (tx) => {
+      const [created] = await tx
+        .insert(interactions)
+        .values({
+          tenantId: ctx.tenantId,
+          accountId,
+          contactId: parsed.data.contactId ?? null,
+          opportunityId: parsed.data.opportunityId ?? null,
+          ownerUserId: ctx.userId,
+          channel: parsed.data.channel,
+          subject: parsed.data.subject.trim(),
+          rawContent: parsed.data.rawContent.trim(),
+          originalLanguage: detectedLanguage,
+          sentiment,
+          extractedSummary: summary,
+          extractedSignals: signals,
+          provenanceSource: parsed.data.provenanceSource,
+          consentVerified: parsed.data.consentVerified,
+          occurredAt: new Date(),
+        })
+        .returning();
 
-    // Persist extracted promises into Commitments table
-    const createdCommitments = [];
-    for (const p of extractedPromises.slice(0, 3)) {
-      if (p.title) {
-        const [c] = await db
-          .insert(commitments)
-          .values({
-            tenantId: ctx.tenantId,
-            accountId,
-            contactId: parsed.data.contactId ?? null,
-            opportunityId: parsed.data.opportunityId ?? null,
-            interactionId: created.id,
-            ownerUserId: ctx.userId,
-            promisedBy: ctx.fullName,
-            title: p.title.slice(0, 180),
-            dueDate: /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate) ? p.dueDate : todayIso,
-            status: 'open',
-            sourceQuote: p.sourceQuote?.slice(0, 300) ?? null,
-          })
-          .returning();
-        createdCommitments.push(c);
+      await tx
+        .update(accounts)
+        .set({ lastInteractionAt: new Date(), updatedAt: new Date() })
+        .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)));
+
+      // AI-extracted promises are stored as PROPOSED commitments. They do not count as
+      // open work until a person confirms them in the commitment ledger (audit finding S3).
+      const createdCommitments = [];
+      for (const p of extractedPromises.slice(0, 3)) {
+        if (p?.title) {
+          const [c] = await tx
+            .insert(commitments)
+            .values({
+              tenantId: ctx.tenantId,
+              accountId,
+              contactId: parsed.data.contactId ?? null,
+              opportunityId: parsed.data.opportunityId ?? null,
+              interactionId: created.id,
+              ownerUserId: ctx.userId,
+              promisedBy: ctx.fullName,
+              title: String(p.title).slice(0, 180),
+              dueDate: /^\d{4}-\d{2}-\d{2}$/.test(p.dueDate) ? p.dueDate : todayIso,
+              status: 'proposed',
+              source: 'ai_extraction',
+              sourceQuote: p.sourceQuote ? String(p.sourceQuote).slice(0, 300) : null,
+            })
+            .returning();
+          createdCommitments.push(c);
+        }
       }
-    }
 
-    // Persist extracted facts into Customer Memory Engine
-    const createdMemories = [];
-    for (const m of extractedMemories.slice(0, 3)) {
-      if (m.content) {
-        const [mem] = await db
-          .insert(customerMemories)
-          .values({
-            tenantId: ctx.tenantId,
-            accountId,
-            interactionId: created.id,
-            memoryType: m.memoryType === 'verified_fact' ? 'verified_fact' : 'ai_inference',
-            category: m.category || 'requirement',
-            content: m.content.slice(0, 300),
-            sourceRef: `${parsed.data.channel} · ${parsed.data.subject}`,
-            confidence: Math.min(100, Math.max(40, Number(m.confidence) || 85)),
-            verified: false,
-            createdByUserId: ctx.userId,
-          })
-          .returning();
-        createdMemories.push(mem);
+      // AI-extracted memories are always stored as unverified AI inferences; a person
+      // promotes them to verified facts in the Customer Memory tab.
+      const createdMemories = [];
+      for (const m of extractedMemories.slice(0, 3)) {
+        if (m?.content) {
+          const [mem] = await tx
+            .insert(customerMemories)
+            .values({
+              tenantId: ctx.tenantId,
+              accountId,
+              interactionId: created.id,
+              memoryType: 'ai_inference',
+              category: MEMORY_CATEGORIES.includes(m.category) ? m.category : 'requirement',
+              content: String(m.content).slice(0, 300),
+              sourceRef: `AI extraction · ${parsed.data.channel} · ${parsed.data.subject}`,
+              confidence: Math.min(100, Math.max(10, Number(m.confidence) || 60)),
+              verified: false,
+              createdByUserId: ctx.userId,
+            })
+            .returning();
+          createdMemories.push(mem);
+        }
       }
-    }
+
+      if (aiLog) {
+        await tx.insert(aiExecutionLogs).values({
+          tenantId: ctx.tenantId,
+          userId: ctx.userId,
+          feature: 'interaction_extract',
+          ...aiLog,
+        });
+      }
+
+      return { created, createdCommitments, createdMemories };
+    });
 
     await writeAuditLog(
       ctx,
       'interaction.logged',
       'interaction',
       created.id,
-      `Logged ${created.channel} with ${acc.name} (${detectedLanguage}); extracted ${createdCommitments.length} commitment(s) and ${createdMemories.length} memory record(s).`
+      `Logged ${created.channel} with ${acc.name} (${detectedLanguage}); AI proposed ${createdCommitments.length} commitment(s) for review and ${createdMemories.length} unverified memory record(s).`
     );
 
     res.status(201).json({
@@ -1335,6 +1306,7 @@ crmRouter.post('/accounts/:id/memories', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'memories:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createMemorySchema.safeParse(req.body);
@@ -1343,11 +1315,7 @@ crmRouter.post('/accounts/:id/memories', async (req: AuthRequest, res) => {
       return;
     }
 
-    const [acc] = await db
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
-      .limit(1);
+    const acc = await findActiveAccount(ctx.tenantId, accountId);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
       return;
@@ -1364,6 +1332,7 @@ crmRouter.post('/accounts/:id/memories', async (req: AuthRequest, res) => {
       })
       .returning();
 
+    await writeAuditLog(ctx, 'memory.recorded', 'memory', created.id, `Recorded ${created.memoryType} (${created.category}) for account #${accountId}.`);
     res.status(201).json({ memory: created });
   } catch (error) {
     console.error('Create memory failed:', error);
@@ -1375,6 +1344,7 @@ crmRouter.patch('/memories/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'memories:write')) return;
 
     const memoryId = Number(req.params['id']);
     const schema = z.object({
@@ -1399,6 +1369,7 @@ crmRouter.patch('/memories/:id', async (req: AuthRequest, res) => {
       return;
     }
 
+    await writeAuditLog(ctx, 'memory.updated', 'memory', updated.id, `Memory updated (${updated.memoryType}, verified: ${updated.verified}).`);
     res.json({ memory: updated });
   } catch (error) {
     console.error('Update memory failed:', error);
@@ -1414,6 +1385,7 @@ crmRouter.get('/leads', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:read')) return;
 
     const rows = await db
       .select()
@@ -1450,6 +1422,7 @@ crmRouter.post('/leads', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
 
     const parsed = createLeadSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1492,6 +1465,7 @@ crmRouter.patch('/leads/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
 
     const leadId = Number(req.params['id']);
     const schema = z.object({
@@ -1528,6 +1502,7 @@ crmRouter.post('/leads/:id/convert', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
 
     const leadId = Number(req.params['id']);
     const schema = z.object({
@@ -1665,6 +1640,7 @@ crmRouter.get('/opportunities', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:read')) return;
 
     const [oppRows, accRows] = await Promise.all([
       db
@@ -1711,6 +1687,7 @@ crmRouter.post('/opportunities', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:write')) return;
 
     const parsed = createOppSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1719,11 +1696,7 @@ crmRouter.post('/opportunities', async (req: AuthRequest, res) => {
     }
 
     const [tenant] = await db.select().from(tenants).where(eq(tenants.id, ctx.tenantId)).limit(1);
-    const [acc] = await db
-      .select()
-      .from(accounts)
-      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
-      .limit(1);
+    const acc = await findActiveAccount(ctx.tenantId, parsed.data.accountId);
     if (!acc) {
       res.status(404).json({ error: 'Target account not found.' });
       return;
@@ -1782,6 +1755,7 @@ crmRouter.patch('/opportunities/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:write')) return;
 
     const oppId = Number(req.params['id']);
     const parsed = patchOppSchema.safeParse(req.body);
@@ -1842,26 +1816,23 @@ crmRouter.get('/commitments', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const today = new Date().toISOString().slice(0, 10);
-    const [comRows, accRows] = await Promise.all([
-      db
-        .select()
-        .from(commitments)
-        .where(eq(commitments.tenantId, ctx.tenantId))
-        .orderBy(commitments.dueDate),
-      db
-        .select({ id: accounts.id, name: accounts.name })
-        .from(accounts)
-        .where(eq(accounts.tenantId, ctx.tenantId)),
-    ]);
+    const rows = await db
+      .select({ commitment: commitments, accountName: accounts.name, ownerName: users.fullName })
+      .from(commitments)
+      .innerJoin(accounts, and(eq(accounts.id, commitments.accountId), isNull(accounts.deletedAt)))
+      .leftJoin(users, eq(users.id, commitments.ownerUserId))
+      .where(eq(commitments.tenantId, ctx.tenantId))
+      .orderBy(commitments.dueDate);
 
-    const accMap = new Map(accRows.map((a) => [a.id, a.name]));
     res.json({
-      commitments: comRows.map((c) => ({
+      commitments: rows.map(({ commitment: c, accountName, ownerName }) => ({
         ...c,
-        status: c.status === 'open' && c.dueDate < today ? 'overdue' : c.status,
-        accountName: accMap.get(c.accountId) ?? 'Account',
+        status: deriveCommitmentStatus(c.status, c.dueDate, today),
+        accountName,
+        ownerName: ownerName ?? null,
       })),
     });
   } catch (error) {
@@ -1872,32 +1843,45 @@ crmRouter.get('/commitments', async (req: AuthRequest, res) => {
 
 const createCommitmentSchema = z.object({
   accountId: z.number().int().positive(),
-  opportunityId: z.number().int().optional(),
-  title: z.string().min(3).max(200),
+  contactId: z.number().int().positive().nullable().optional(),
+  opportunityId: z.number().int().positive().nullable().optional(),
+  ownerUserId: z.number().int().positive().nullable().optional(),
+  title: z.string().trim().min(3).max(200),
   description: z.string().max(500).optional(),
   promisedBy: z.string().min(2).max(100).optional(),
   dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
   sourceQuote: z.string().max(400).optional(),
+  // 'copilot' marks a commitment a user approved from an AI Copilot proposal (audit trail)
+  source: z.enum(['manual', 'copilot']).default('manual'),
 });
 
 crmRouter.post('/commitments', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'commitments:write')) return;
 
     const parsed = createCommitmentSchema.safeParse(req.body);
     if (!parsed.success) {
-      res.status(400).json({ error: 'Invalid commitment payload.' });
+      res.status(400).json({ error: 'Invalid commitment payload.', details: parsed.error.flatten() });
       return;
     }
 
-    const [acc] = await db
-      .select({ id: accounts.id })
-      .from(accounts)
-      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
-      .limit(1);
+    const acc = await findActiveAccount(ctx.tenantId, parsed.data.accountId);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId: acc.id,
+      contactId: parsed.data.contactId ?? null,
+      opportunityId: parsed.data.opportunityId ?? null,
+      userId: parsed.data.ownerUserId ?? null,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
       return;
     }
 
@@ -1905,24 +1889,28 @@ crmRouter.post('/commitments', async (req: AuthRequest, res) => {
       .insert(commitments)
       .values({
         tenantId: ctx.tenantId,
-        accountId: parsed.data.accountId,
+        accountId: acc.id,
+        contactId: parsed.data.contactId ?? null,
         opportunityId: parsed.data.opportunityId ?? null,
-        ownerUserId: ctx.userId,
+        ownerUserId: parsed.data.ownerUserId ?? ctx.userId,
         promisedBy: parsed.data.promisedBy || ctx.fullName,
-        title: parsed.data.title.trim(),
+        title: parsed.data.title,
         description: parsed.data.description || null,
         dueDate: parsed.data.dueDate,
         sourceQuote: parsed.data.sourceQuote || null,
         status: 'open',
+        source: parsed.data.source,
       })
       .returning();
 
     await writeAuditLog(
       ctx,
-      'commitment.created',
+      parsed.data.source === 'copilot' ? 'commitment.created_from_ai_proposal' : 'commitment.created',
       'commitment',
       created.id,
-      `Logged commitment "${created.title}" due ${created.dueDate}.`
+      `Logged commitment "${created.title}" for ${acc.name}, due ${created.dueDate}${
+        parsed.data.source === 'copilot' ? ' (approved from AI Copilot proposal)' : ''
+      }.`
     );
 
     res.status(201).json({ commitment: created });
@@ -1932,43 +1920,103 @@ crmRouter.post('/commitments', async (req: AuthRequest, res) => {
   }
 });
 
+const patchCommitmentSchema = z.object({
+  status: z.enum(['open', 'at_risk', 'completed', 'cancelled']).optional(),
+  completionEvidence: z.string().trim().max(400).optional(),
+  cancelReason: z.string().trim().max(400).optional(),
+  title: z.string().trim().min(3).max(200).optional(),
+  dueDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
+  ownerUserId: z.number().int().positive().optional(),
+  contactId: z.number().int().positive().nullable().optional(),
+  opportunityId: z.number().int().positive().nullable().optional(),
+});
+
 crmRouter.patch('/commitments/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'commitments:write')) return;
 
     const id = Number(req.params['id']);
-    const schema = z.object({
-      status: z.enum(['open', 'at_risk', 'overdue', 'completed', 'cancelled']).optional(),
-      completionEvidence: z.string().max(400).optional(),
-    });
-    const parsed = schema.safeParse(req.body);
+    const parsed = patchCommitmentSchema.safeParse(req.body);
     if (!Number.isInteger(id) || !parsed.success) {
       res.status(400).json({ error: 'Invalid commitment update.' });
       return;
     }
 
-    const [updated] = await db
-      .update(commitments)
-      .set({
-        ...parsed.data,
-        completedAt: parsed.data.status === 'completed' ? new Date() : null,
-        updatedAt: new Date(),
-      })
+    const [existing] = await db
+      .select()
+      .from(commitments)
       .where(and(eq(commitments.id, id), eq(commitments.tenantId, ctx.tenantId)))
-      .returning();
-
-    if (!updated) {
+      .limit(1);
+    if (!existing || !(await findActiveAccount(ctx.tenantId, existing.accountId))) {
       res.status(404).json({ error: 'Commitment not found.' });
       return;
     }
 
+    const d = parsed.data;
+    const patch: Partial<typeof commitments.$inferInsert> = { updatedAt: new Date() };
+
+    if (d.status && d.status !== existing.status) {
+      const transitionError = validateCommitmentTransition({
+        from: existing.status,
+        to: d.status,
+        completionEvidence: d.completionEvidence,
+        cancelReason: d.cancelReason,
+      });
+      if (transitionError) {
+        res.status(400).json({ error: transitionError });
+        return;
+      }
+      patch.status = d.status;
+      if (d.status === 'completed') {
+        patch.completedAt = new Date();
+        patch.completionEvidence = d.completionEvidence!;
+      } else if (d.status === 'cancelled') {
+        patch.cancelReason = d.cancelReason!;
+        patch.completedAt = null;
+      } else {
+        patch.completedAt = null;
+      }
+    } else if (d.completionEvidence !== undefined && existing.status === 'completed') {
+      patch.completionEvidence = d.completionEvidence;
+    }
+
+    if (d.title !== undefined) patch.title = d.title;
+    if (d.dueDate !== undefined) patch.dueDate = d.dueDate;
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId: existing.accountId,
+      contactId: d.contactId ?? null,
+      opportunityId: d.opportunityId ?? null,
+      userId: d.ownerUserId ?? null,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
+      return;
+    }
+    if (d.ownerUserId !== undefined) patch.ownerUserId = d.ownerUserId;
+    if (d.contactId !== undefined) patch.contactId = d.contactId;
+    if (d.opportunityId !== undefined) patch.opportunityId = d.opportunityId;
+
+    const [updated] = await db
+      .update(commitments)
+      .set(patch)
+      .where(and(eq(commitments.id, id), eq(commitments.tenantId, ctx.tenantId)))
+      .returning();
+
+    const changed = Object.keys(d).join(', ') || 'nothing';
     await writeAuditLog(
       ctx,
-      'commitment.updated',
+      existing.status === 'proposed' && updated.status === 'open'
+        ? 'commitment.confirmed'
+        : existing.status === 'proposed' && updated.status === 'cancelled'
+          ? 'commitment.dismissed'
+          : 'commitment.updated',
       'commitment',
       updated.id,
-      `Commitment "${updated.title}" marked ${updated.status}.`
+      `Commitment "${updated.title}": ${existing.status} → ${updated.status} (fields: ${changed}).`
     );
 
     res.json({ commitment: updated });
@@ -1986,6 +2034,7 @@ crmRouter.get('/tasks', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const [taskRows, accRows] = await Promise.all([
       db.select().from(tasks).where(eq(tasks.tenantId, ctx.tenantId)).orderBy(tasks.dueDate),
@@ -2021,6 +2070,7 @@ crmRouter.post('/tasks', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'tasks:write')) return;
 
     const parsed = createTaskSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -2029,15 +2079,21 @@ crmRouter.post('/tasks', async (req: AuthRequest, res) => {
     }
 
     if (parsed.data.accountId) {
-      const [acc] = await db
-        .select({ id: accounts.id })
-        .from(accounts)
-        .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
-        .limit(1);
+      const acc = await findActiveAccount(ctx.tenantId, parsed.data.accountId);
       if (!acc) {
         res.status(404).json({ error: 'Account not found.' });
         return;
       }
+    }
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId: parsed.data.accountId ?? null,
+      opportunityId: parsed.data.opportunityId ?? null,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
+      return;
     }
 
     const [created] = await db
@@ -2056,6 +2112,7 @@ crmRouter.post('/tasks', async (req: AuthRequest, res) => {
       })
       .returning();
 
+    await writeAuditLog(ctx, 'task.created', 'task', created.id, `Created task "${created.title}" due ${created.dueDate}.`);
     res.status(201).json({ task: created });
   } catch (error) {
     console.error('Create task failed:', error);
@@ -2067,6 +2124,7 @@ crmRouter.patch('/tasks/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'tasks:write')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2084,7 +2142,10 @@ crmRouter.patch('/tasks/:id', async (req: AuthRequest, res) => {
       .update(tasks)
       .set({
         ...parsed.data,
-        completedAt: parsed.data.status === 'done' ? new Date() : null,
+        // Only touch completedAt when the status itself changes (previously any edit cleared it).
+        ...(parsed.data.status !== undefined
+          ? { completedAt: parsed.data.status === 'done' ? new Date() : null }
+          : {}),
         updatedAt: new Date(),
       })
       .where(and(eq(tasks.id, id), eq(tasks.tenantId, ctx.tenantId)))
@@ -2095,6 +2156,9 @@ crmRouter.patch('/tasks/:id', async (req: AuthRequest, res) => {
       return;
     }
 
+    if (parsed.data.status) {
+      await writeAuditLog(ctx, 'task.updated', 'task', updated.id, `Task "${updated.title}" marked ${updated.status}.`);
+    }
     res.json({ task: updated });
   } catch (error) {
     console.error('Update task failed:', error);
@@ -2110,6 +2174,7 @@ crmRouter.get('/workflows', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'workflows:manage')) return;
 
     const rows = await db
       .select()
@@ -2127,6 +2192,7 @@ crmRouter.patch('/workflows/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'workflows:manage')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2161,6 +2227,7 @@ crmRouter.get('/integrations', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'integrations:manage')) return;
 
     const rows = await db
       .select()
@@ -2178,6 +2245,7 @@ crmRouter.patch('/integrations/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'integrations:manage')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2229,6 +2297,7 @@ crmRouter.get('/governance', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'audit:read')) return;
 
     const [roleRows, teamRows, orgRows, entRows, auditRows, aiRows] = await Promise.all([
       db.select().from(roles).where(eq(roles.tenantId, ctx.tenantId)),
