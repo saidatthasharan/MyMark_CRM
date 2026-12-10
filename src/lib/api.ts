@@ -2,9 +2,12 @@ import { authFetch } from './firebase.ts';
 
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  /** Machine-readable reason from the API (e.g. "email_mismatch"), when the server provides one. */
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -12,7 +15,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   const res = await authFetch(path, init);
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status);
+    throw new ApiError(data?.error || `Request failed (${res.status})`, res.status, typeof data?.code === 'string' ? data.code : undefined);
   }
   return data as T;
 }

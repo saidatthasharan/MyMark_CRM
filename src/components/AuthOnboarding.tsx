@@ -4,7 +4,7 @@ import { signInWithGoogle } from '../lib/firebase.ts';
 import { apiRequest } from '../lib/api.ts';
 import type { CommercialMode, UxMode } from '../types/crm.ts';
 
-export function SignInScreen() {
+export function SignInScreen({ invitationPending = false }: { invitationPending?: boolean } = {}) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -76,6 +76,13 @@ export function SignInScreen() {
             <p className="text-sm text-slate-500 mt-1.5">
               Authenticate with your Google account to create or access your tenant-isolated CRM.
             </p>
+
+            {invitationPending && (
+              <p className="mt-4 p-3 bg-indigo-50 border border-indigo-200 rounded-lg text-xs text-indigo-800">
+                You have a workspace invitation. Sign in with the email address it was sent to, and you can join
+                after signing in.
+              </p>
+            )}
 
             {error && (
               <div className="mt-4 p-3 bg-red-50 border border-red-200 rounded-lg text-xs text-red-700">

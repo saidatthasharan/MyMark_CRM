@@ -6,6 +6,7 @@ on:
       - main
       - "claude/**"
       - "fix/**"
+      - "feat/**"
   pull_request:
     branches:
       - main

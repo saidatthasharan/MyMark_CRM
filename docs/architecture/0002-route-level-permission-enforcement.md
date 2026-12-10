@@ -30,6 +30,8 @@ Roles store a permission array, and the request context loads it, but no route c
 | Integrations | `integrations:manage` | owner, admin |
 | Workspace settings | `workspace:manage` | owner, admin |
 | Governance view (roles, audit log) | `audit:read` | owner, admin |
+| Members list; create/list/revoke/resend invitations | `workspace:manage` + invitation role policy (owner → admin/manager/rep/viewer; admin → manager/rep/viewer) | owner, admin |
+| Preview/accept an invitation | signed-in user + valid token + verified matching email (the invitee has no workspace yet) | anyone invited |
 
 ## Consequences
 - Viewers are now genuinely read-only. Managers/reps can no longer change workspace settings, workflows or integrations (they could before, unintentionally).

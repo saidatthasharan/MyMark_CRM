@@ -43,7 +43,9 @@ describe.skipIf(!integrationEnabled)('migrations', () => {
     expect(bySlug['viewer']).toEqual(['accounts:read']);
     expect(bySlug['custom']).toEqual(['accounts:read']);
     const applied = (await sql<{ name: string }>('SELECT name FROM _mymark_migrations ORDER BY name')).map((r) => r.name);
-    expect(applied).toEqual(['0000_baseline.sql', '0001_customer360_release2.sql']);
+    expect(applied).toEqual(['0000_baseline.sql', '0001_customer360_release2.sql', '0002_workspace_invitations.sql']);
+    const [{ inv }] = await sql<{ inv: boolean }>("SELECT to_regclass('public.workspace_invitations') IS NOT NULL AS inv");
+    expect(inv).toBe(true);
     const [{ exists }] = await sql<{ exists: boolean }>("SELECT to_regclass('public.contact_relationships') IS NOT NULL AS exists");
     expect(exists).toBe(true);
   });

@@ -7,10 +7,18 @@ import { vi } from 'vitest';
 
 vi.mock('../../src/lib/firebase-admin.ts', () => ({
   adminAuth: {
+    // Token formats: "test:<uid>" (verified <uid>@example.test),
+    // optionally followed by ";email=<address>" and/or ";unverified".
     verifyIdToken: async (token: string) => {
       if (!token.startsWith('test:')) throw new Error('invalid test token');
-      const uid = token.slice('test:'.length);
-      return { uid, email: `${uid}@example.test`, name: uid };
+      const [uid, ...opts] = token.slice('test:'.length).split(';');
+      const emailOpt = opts.find((o) => o.startsWith('email='));
+      return {
+        uid,
+        email: emailOpt ? emailOpt.slice('email='.length) : `${uid}@example.test`,
+        email_verified: !opts.includes('unverified'),
+        name: uid,
+      };
     },
   },
 }));
