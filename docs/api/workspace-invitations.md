@@ -25,7 +25,8 @@ Errors are JSON `{ "error": "<human message>", "code": "<machine code>" }`.
 | Role policy | Owner may invite Admin, Manager, Rep, Viewer. Admin may invite Manager, Rep, Viewer. Nobody can invite an Owner. Admins cannot revoke/resend invitations for roles they could not grant |
 | Tenant isolation | All admin routes filter by the caller's workspace; other workspaces' invitations return 404 |
 | Duplicates | At most one open invitation per email per workspace (database partial unique index). A new invite for an email with a *pending* invitation returns `409 duplicate_pending`; an *expired* one is closed and replaced |
-| Audit | `invitation.created`, `invitation.resent`, `invitation.revoked`, `invitation.accepted` in the workspace audit log |
+| Audit | `invitation.created`, `invitation.resent`, `invitation.revoked`, `invitation.accepted` in the workspace audit log. Each audit row is written **in the same database transaction** as the change: if the audit write fails, the change is rolled back and the API returns `500 audit_write_failed`, so no invitation change can exist without its audit record |
+| No secrets in logs | Failure logs record only the error kind and PostgreSQL code/message, never query text, parameters, token hashes or tokens |
 
 ## Endpoints
 
@@ -47,12 +48,13 @@ Body `{ email, roleSlug }` → `201 { invitation, token }`. The `token` is retur
 | 403 | `role_not_allowed` | role policy forbids it (e.g. Admin inviting Admin, anyone inviting Owner) |
 | 409 | `already_member` | that email is already a member |
 | 409 | `duplicate_pending` | a pending invitation exists (`invitationId` included) — use resend |
+| 500 | `audit_write_failed` | the audit record could not be written; nothing was saved and no link was issued |
 
 ### `POST /workspace/invitations/:id/revoke` — `workspace:manage`
-`200 { invitation }`. `404 not_found` (other workspace / unknown), `403 role_not_allowed`, `409 already_accepted|already_revoked`.
+`200 { invitation }`. `404 not_found` (other workspace / unknown), `403 role_not_allowed`, `409 already_accepted|already_revoked`, `500 audit_write_failed` (invitation left unchanged).
 
 ### `POST /workspace/invitations/:id/resend` — `workspace:manage`
-Issues a fresh token, resets expiry to 7 days, increments `sendCount`. `200 { invitation, token }`. Same errors as revoke.
+Issues a fresh token, resets expiry to 7 days, increments `sendCount`. `200 { invitation, token }`. Same errors as revoke; on `500 audit_write_failed` the previous link keeps working and no new link is issued.
 
 ### `POST /invitations/preview` — any signed-in user
 Body `{ token }` → `200 { workspaceName, roleName, invitedEmailHint: "p***@acme.in", expiresAt, status }`.

@@ -13,7 +13,7 @@ import { z } from 'zod';
 import { db } from '../db/index.ts';
 import { auditLogs, organisations, roles, tenants, users, workspaceInvitations } from '../db/schema.ts';
 import type { AuthRequest } from '../middleware/auth.ts';
-import { resolveTenantContext, writeAuditLog, type TenantContext } from './context.ts';
+import { resolveTenantContext, type TenantContext } from './context.ts';
 import {
   canInviteRole,
   generateInvitationToken,
@@ -35,6 +35,73 @@ const parseId = (v: unknown) => {
 
 function fail(res: Response, status: number, code: string, error: string) {
   res.status(status).json({ error, code });
+}
+
+// ----------------------------------------------------------------------------------------------
+// Transactional audit for invitation create / revoke / resend.
+// These changes must never happen without an audit record, so the audit row is inserted in the
+// same transaction as the change. Unlike writeAuditLog() (which logs and swallows failures), a
+// failed insert here throws, the whole transaction rolls back, and the API returns an error.
+// ----------------------------------------------------------------------------------------------
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+class AuditWriteError extends Error {
+  constructor(readonly cause: unknown) {
+    super('Audit log write failed');
+    this.name = 'AuditWriteError';
+  }
+}
+
+async function insertAuditInTx(
+  tx: Tx,
+  ctx: TenantContext,
+  action: 'invitation.created' | 'invitation.revoked' | 'invitation.resent',
+  invitationId: number,
+  summary: string
+) {
+  try {
+    await tx.insert(auditLogs).values({
+      tenantId: ctx.tenantId,
+      actorUserId: ctx.userId,
+      actorEmail: ctx.email,
+      action,
+      entityType: 'workspace_invitation',
+      entityId: invitationId,
+      summary, // never contains a token or token hash
+    });
+  } catch (err) {
+    throw new AuditWriteError(err);
+  }
+}
+
+function pgError(err: unknown): { code?: string; message?: string } {
+  const e = err as { code?: unknown; message?: unknown; cause?: unknown };
+  if (typeof e?.code === 'string') return { code: e.code, message: typeof e.message === 'string' ? e.message : undefined };
+  if (e?.cause) return pgError(e.cause);
+  return {};
+}
+
+/**
+ * Logs a failure without query text, parameters or row details: Drizzle errors embed the full query and
+ * its parameters (which can include token hashes), and PostgreSQL `detail` can echo key values.
+ */
+function logInvitationError(label: string, err: unknown) {
+  const inner = err instanceof AuditWriteError ? err.cause : err;
+  const { code, message } = pgError(inner);
+  console.error(label, {
+    kind: err instanceof AuditWriteError ? 'audit_write_failed' : (err as Error)?.name ?? 'Error',
+    pgCode: code,
+    pgMessage: message,
+  });
+}
+
+function sendMutationError(res: Response, label: string, err: unknown, fallback: string) {
+  logInvitationError(label, err);
+  if (err instanceof AuditWriteError) {
+    fail(res, 500, 'audit_write_failed', 'The change was not saved because it could not be recorded in the audit log. Please try again.');
+    return;
+  }
+  res.status(500).json({ error: fallback });
 }
 
 const createInvitationSchema = z
@@ -261,6 +328,7 @@ export function registerInvitationRoutes(router: Router) {
             lastSentAt: now,
           })
           .returning();
+        await insertAuditInTx(tx, ctx, 'invitation.created', created.id, `Invited ${email} as ${role.name}.`);
         return { created };
       });
 
@@ -273,13 +341,6 @@ export function registerInvitationRoutes(router: Router) {
         return;
       }
 
-      await writeAuditLog(
-        ctx,
-        'invitation.created',
-        'workspace_invitation',
-        outcome.created.id,
-        `Invited ${email} as ${role.name}.`
-      );
       res.status(201).json({
         invitation: toInvitationDto(outcome.created, role.slug, role.name, new Map([[ctx.userId, ctx.fullName]])),
         token, // shown once so the UI can build a copyable link; only its hash is stored
@@ -290,8 +351,7 @@ export function registerInvitationRoutes(router: Router) {
         fail(res, 409, 'duplicate_pending', 'A pending invitation already exists for this email.');
         return;
       }
-      console.error('Create invitation failed:', error);
-      res.status(500).json({ error: 'Failed to create invitation.' });
+      sendMutationError(res, 'Create invitation failed:', error, 'Failed to create invitation.');
     }
   });
 
@@ -307,26 +367,29 @@ export function registerInvitationRoutes(router: Router) {
         fail(res, 409, `already_${status}`, `This invitation is already ${status}.`);
         return;
       }
-      const [updated] = await db
-        .update(workspaceInvitations)
-        .set({ revokedAt: new Date(), revokedByUserId: ctx.userId })
-        .where(
-          and(
-            eq(workspaceInvitations.id, row.inv.id),
-            isNull(workspaceInvitations.acceptedAt),
-            isNull(workspaceInvitations.revokedAt)
+      const updated = await db.transaction(async (tx) => {
+        const [row2] = await tx
+          .update(workspaceInvitations)
+          .set({ revokedAt: new Date(), revokedByUserId: ctx.userId })
+          .where(
+            and(
+              eq(workspaceInvitations.id, row.inv.id),
+              isNull(workspaceInvitations.acceptedAt),
+              isNull(workspaceInvitations.revokedAt)
+            )
           )
-        )
-        .returning();
+          .returning();
+        if (!row2) return null;
+        await insertAuditInTx(tx, ctx, 'invitation.revoked', row2.id, `Revoked invitation for ${row2.email}.`);
+        return row2;
+      });
       if (!updated) {
         fail(res, 409, 'state_changed', 'This invitation was just accepted or revoked. Refresh and try again.');
         return;
       }
-      await writeAuditLog(ctx, 'invitation.revoked', 'workspace_invitation', updated.id, `Revoked invitation for ${updated.email}.`);
       res.json({ invitation: toInvitationDto(updated, row.roleSlug, row.roleName, new Map()) });
     } catch (error) {
-      console.error('Revoke invitation failed:', error);
-      res.status(500).json({ error: 'Failed to revoke invitation.' });
+      sendMutationError(res, 'Revoke invitation failed:', error, 'Failed to revoke invitation.');
     }
   });
 
@@ -345,37 +408,40 @@ export function registerInvitationRoutes(router: Router) {
       // A fresh token replaces the old hash, so the previous link stops working immediately.
       const token = generateInvitationToken();
       const now = new Date();
-      const [updated] = await db
-        .update(workspaceInvitations)
-        .set({
-          tokenHash: hashInvitationToken(token),
-          expiresAt: invitationExpiry(now),
-          lastSentAt: now,
-          sendCount: row.inv.sendCount + 1,
-        })
-        .where(
-          and(
-            eq(workspaceInvitations.id, row.inv.id),
-            isNull(workspaceInvitations.acceptedAt),
-            isNull(workspaceInvitations.revokedAt)
+      const updated = await db.transaction(async (tx) => {
+        const [row2] = await tx
+          .update(workspaceInvitations)
+          .set({
+            tokenHash: hashInvitationToken(token),
+            expiresAt: invitationExpiry(now),
+            lastSentAt: now,
+            sendCount: row.inv.sendCount + 1,
+          })
+          .where(
+            and(
+              eq(workspaceInvitations.id, row.inv.id),
+              isNull(workspaceInvitations.acceptedAt),
+              isNull(workspaceInvitations.revokedAt)
+            )
           )
-        )
-        .returning();
+          .returning();
+        if (!row2) return null;
+        await insertAuditInTx(
+          tx,
+          ctx,
+          'invitation.resent',
+          row2.id,
+          `Re-issued invitation link for ${row2.email}; the previous link no longer works.`
+        );
+        return row2;
+      });
       if (!updated) {
         fail(res, 409, 'state_changed', 'This invitation was just accepted or revoked. Refresh and try again.');
         return;
       }
-      await writeAuditLog(
-        ctx,
-        'invitation.resent',
-        'workspace_invitation',
-        updated.id,
-        `Re-issued invitation link for ${updated.email}; the previous link no longer works.`
-      );
       res.json({ invitation: toInvitationDto(updated, row.roleSlug, row.roleName, new Map()), token });
     } catch (error) {
-      console.error('Resend invitation failed:', error);
-      res.status(500).json({ error: 'Failed to resend invitation.' });
+      sendMutationError(res, 'Resend invitation failed:', error, 'Failed to resend invitation.');
     }
   });
 
