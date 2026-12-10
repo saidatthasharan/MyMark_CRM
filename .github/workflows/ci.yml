@@ -1,0 +1,68 @@
+# P0 release gate (Issue #1): every push and pull request must pass typecheck, tests and build.
+# Uses a throwaway PostgreSQL service container. No secrets are needed or used; the AI provider
+# is never called (tests force the deterministic fallback). Nothing is deployed from here.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: crm_test
+          POSTGRES_PASSWORD: crm_test
+          POSTGRES_DB: mymark_crm_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U crm_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      # Test-only database inside the CI runner. Never point these at a shared or production database:
+      # the integration suite drops and recreates the schema.
+      SQL_HOST: localhost
+      PGPORT: '5432'
+      SQL_USER: crm_test
+      SQL_PASSWORD: crm_test
+      SQL_DB_NAME: mymark_crm_test
+      MYMARK_INTEGRATION_DB: '1'
+      GEMINI_API_KEY: ''
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      # The repository's lockfile is bun.lock; install exactly what it pins.
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: npm run lint
+
+      - name: Tests (unit, RBAC, tenant isolation, CRUD, migrations)
+        run: npm test
+
+      - name: Production build
+        run: npm run build

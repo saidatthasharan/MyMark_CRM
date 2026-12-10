@@ -1,3 +1,4 @@
+import { SYSTEM_ROLE_DEFINITIONS } from './permissions.ts';
 import { eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
@@ -22,75 +23,8 @@ import {
   workflows,
 } from '../db/schema.ts';
 
-const SYSTEM_ROLES = [
-  {
-    name: 'Workspace Owner',
-    slug: 'owner',
-    permissions: [
-      'accounts:read',
-      'accounts:write',
-      'leads:read',
-      'leads:write',
-      'opportunities:read',
-      'opportunities:write',
-      'opportunities:approve',
-      'commitments:write',
-      'workflows:manage',
-      'integrations:manage',
-      'governance:manage',
-      'audit:read',
-    ],
-  },
-  {
-    name: 'Enterprise Admin',
-    slug: 'admin',
-    permissions: [
-      'accounts:read',
-      'accounts:write',
-      'leads:read',
-      'leads:write',
-      'opportunities:read',
-      'opportunities:write',
-      'opportunities:approve',
-      'commitments:write',
-      'workflows:manage',
-      'integrations:manage',
-      'audit:read',
-    ],
-  },
-  {
-    name: 'Revenue Manager',
-    slug: 'manager',
-    permissions: [
-      'accounts:read',
-      'accounts:write',
-      'leads:read',
-      'leads:write',
-      'opportunities:read',
-      'opportunities:write',
-      'opportunities:approve',
-      'commitments:write',
-    ],
-  },
-  {
-    name: 'Account Executive',
-    slug: 'rep',
-    permissions: [
-      'accounts:read',
-      'accounts:write',
-      'leads:read',
-      'leads:write',
-      'opportunities:read',
-      'opportunities:write',
-      'commitments:write',
-    ],
-  },
-  {
-    name: 'Read-Only Observer',
-    slug: 'viewer',
-    permissions: ['accounts:read', 'leads:read', 'opportunities:read'],
-  },
-];
+// Built-in roles and their permissions live in permissions.ts (ADR-0002).
+const SYSTEM_ROLES = SYSTEM_ROLE_DEFINITIONS;
 
 export async function syncFirebaseUser(params: {
   uid: string;

@@ -1,3 +1,5 @@
+import { validateLinkedRecords } from './recordGuards.ts';
+import { requirePermission } from './permissions.ts';
 import { Router, type Response } from 'express';
 import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
@@ -372,6 +374,7 @@ crmRouter.patch('/workspace', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'workspace:manage')) return;
 
     const parsed = workspacePatchSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -445,6 +448,7 @@ crmRouter.get('/dashboard', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const today = new Date().toISOString().slice(0, 10);
 
@@ -565,6 +569,7 @@ crmRouter.get('/ai/briefing', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const aiContext = await buildTenantAiContext(ctx);
     const { result, model, status, latencyMs } = await generateExecutiveBriefing(aiContext);
@@ -603,6 +608,7 @@ crmRouter.post('/ai/copilot', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const parsed = copilotSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -650,6 +656,7 @@ crmRouter.get('/search', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const q = String(req.query['q'] ?? '').trim();
     if (!q) {
@@ -744,6 +751,7 @@ crmRouter.get('/accounts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const [accRows, oppRows, comRows, conRows] = await Promise.all([
       db
@@ -805,6 +813,7 @@ crmRouter.post('/accounts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const parsed = createAccountSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -873,6 +882,7 @@ crmRouter.get('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const accountId = Number(req.params['id']);
     if (!Number.isInteger(accountId) || accountId <= 0) {
@@ -997,6 +1007,7 @@ crmRouter.patch('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = patchAccountSchema.safeParse(req.body);
@@ -1034,6 +1045,7 @@ crmRouter.delete('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
 
     const accountId = Number(req.params['id']);
     if (!Number.isInteger(accountId)) {
@@ -1085,6 +1097,7 @@ crmRouter.post('/accounts/:id/contacts', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'contacts:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createContactSchema.safeParse(req.body);
@@ -1096,7 +1109,7 @@ crmRouter.post('/accounts/:id/contacts', async (req: AuthRequest, res) => {
     const [acc] = await db
       .select()
       .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
+      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
       .limit(1);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
@@ -1153,6 +1166,7 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'interactions:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createInteractionSchema.safeParse(req.body);
@@ -1164,10 +1178,21 @@ crmRouter.post('/accounts/:id/interactions', async (req: AuthRequest, res) => {
     const [acc] = await db
       .select()
       .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
+      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
       .limit(1);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId,
+      contactId: parsed.data.contactId,
+      opportunityId: parsed.data.opportunityId,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
       return;
     }
 
@@ -1335,6 +1360,7 @@ crmRouter.post('/accounts/:id/memories', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'memories:write')) return;
 
     const accountId = Number(req.params['id']);
     const parsed = createMemorySchema.safeParse(req.body);
@@ -1346,7 +1372,7 @@ crmRouter.post('/accounts/:id/memories', async (req: AuthRequest, res) => {
     const [acc] = await db
       .select({ id: accounts.id })
       .from(accounts)
-      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId)))
+      .where(and(eq(accounts.id, accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
       .limit(1);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
@@ -1375,6 +1401,7 @@ crmRouter.patch('/memories/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'memories:write')) return;
 
     const memoryId = Number(req.params['id']);
     const schema = z.object({
@@ -1414,6 +1441,7 @@ crmRouter.get('/leads', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:read')) return;
 
     const rows = await db
       .select()
@@ -1450,6 +1478,7 @@ crmRouter.post('/leads', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
 
     const parsed = createLeadSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1492,6 +1521,7 @@ crmRouter.patch('/leads/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
 
     const leadId = Number(req.params['id']);
     const schema = z.object({
@@ -1528,6 +1558,9 @@ crmRouter.post('/leads/:id/convert', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'leads:write')) return;
+    if (!requirePermission(ctx, res, 'accounts:write')) return;
+    if (!requirePermission(ctx, res, 'opportunities:write')) return;
 
     const leadId = Number(req.params['id']);
     const schema = z.object({
@@ -1665,6 +1698,7 @@ crmRouter.get('/opportunities', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:read')) return;
 
     const [oppRows, accRows] = await Promise.all([
       db
@@ -1711,6 +1745,7 @@ crmRouter.post('/opportunities', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:write')) return;
 
     const parsed = createOppSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1722,7 +1757,7 @@ crmRouter.post('/opportunities', async (req: AuthRequest, res) => {
     const [acc] = await db
       .select()
       .from(accounts)
-      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
+      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
       .limit(1);
     if (!acc) {
       res.status(404).json({ error: 'Target account not found.' });
@@ -1782,6 +1817,7 @@ crmRouter.patch('/opportunities/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'opportunities:write')) return;
 
     const oppId = Number(req.params['id']);
     const parsed = patchOppSchema.safeParse(req.body);
@@ -1842,6 +1878,7 @@ crmRouter.get('/commitments', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const today = new Date().toISOString().slice(0, 10);
     const [comRows, accRows] = await Promise.all([
@@ -1884,6 +1921,7 @@ crmRouter.post('/commitments', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'commitments:write')) return;
 
     const parsed = createCommitmentSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -1894,10 +1932,20 @@ crmRouter.post('/commitments', async (req: AuthRequest, res) => {
     const [acc] = await db
       .select({ id: accounts.id })
       .from(accounts)
-      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
+      .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
       .limit(1);
     if (!acc) {
       res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId: parsed.data.accountId,
+      opportunityId: parsed.data.opportunityId,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
       return;
     }
 
@@ -1936,6 +1984,7 @@ crmRouter.patch('/commitments/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'commitments:write')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -1986,6 +2035,7 @@ crmRouter.get('/tasks', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const [taskRows, accRows] = await Promise.all([
       db.select().from(tasks).where(eq(tasks.tenantId, ctx.tenantId)).orderBy(tasks.dueDate),
@@ -2021,6 +2071,7 @@ crmRouter.post('/tasks', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'tasks:write')) return;
 
     const parsed = createTaskSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -2032,12 +2083,23 @@ crmRouter.post('/tasks', async (req: AuthRequest, res) => {
       const [acc] = await db
         .select({ id: accounts.id })
         .from(accounts)
-        .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId)))
+        .where(and(eq(accounts.id, parsed.data.accountId), eq(accounts.tenantId, ctx.tenantId), isNull(accounts.deletedAt)))
         .limit(1);
       if (!acc) {
         res.status(404).json({ error: 'Account not found.' });
         return;
       }
+    }
+
+    // A task linked to a deal must use a deal from this workspace (and from the same account, if one is given).
+    const linkError = await validateLinkedRecords({
+      tenantId: ctx.tenantId,
+      accountId: parsed.data.accountId ?? null,
+      opportunityId: parsed.data.opportunityId ?? null,
+    });
+    if (linkError) {
+      res.status(400).json({ error: linkError });
+      return;
     }
 
     const [created] = await db
@@ -2067,6 +2129,7 @@ crmRouter.patch('/tasks/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'tasks:write')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2110,6 +2173,7 @@ crmRouter.get('/workflows', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const rows = await db
       .select()
@@ -2127,6 +2191,7 @@ crmRouter.patch('/workflows/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'workflows:manage')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2161,6 +2226,7 @@ crmRouter.get('/integrations', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'accounts:read')) return;
 
     const rows = await db
       .select()
@@ -2178,6 +2244,7 @@ crmRouter.patch('/integrations/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'integrations:manage')) return;
 
     const id = Number(req.params['id']);
     const schema = z.object({
@@ -2229,6 +2296,7 @@ crmRouter.get('/governance', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
     if (!ctx) return;
+    if (!requirePermission(ctx, res, 'audit:read')) return;
 
     const [roleRows, teamRows, orgRows, entRows, auditRows, aiRows] = await Promise.all([
       db.select().from(roles).where(eq(roles.tenantId, ctx.tenantId)),

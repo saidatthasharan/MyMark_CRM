@@ -49,6 +49,21 @@ Accounts, contacts, leads, opportunities, pipeline stages, interaction logging, 
 
 Tracking issue: [#1 — CRM release gate](https://github.com/saidatthasharan/MyMark_CRM/issues/1)
 
+### P0 gate status — branch `fix/crm-rbac-release-gate`
+
+| # | Item | Status | Evidence |
+|---|---|---|---|
+| 1 | Server-side RBAC on every protected endpoint | Done | `src/server/permissions.ts`; checks in every route of `src/server/crmRoutes.ts`; mapping in `docs/architecture/0002-route-level-permission-enforcement.md`; `tests/integration/rbac.test.ts` fails if a route lacks a check |
+| 2 | Tenant ownership of related records; cross-tenant denial | Done | `src/server/recordGuards.ts`; archived accounts blocked; `tests/integration/tenant-isolation.test.ts` |
+| 3 | Workflow/integration administration limited to authorised roles | Done | `workflows:manage`, `integrations:manage`, `workspace:manage` (owner, admin only) |
+| 4 | Tests: auth, roles, tenant isolation, validation, CRUD, Customer 360 | Done (API level) | `tests/` — run with `npm run test:integration`. No automated browser/UI tests yet |
+| 5 | CI: install, typecheck, tests, build | Added — not yet run on GitHub | `.github/workflows/ci.yml`; the same steps pass locally. Confirm the first run on the pull request |
+| 6 | Versioned migrations and rollback practice | Done | `drizzle/0000_baseline.sql`, `drizzle/0001_rbac_permission_backfill.sql`, `scripts/migrate.ts`, `docs/architecture/0003-committed-sql-migrations.md` |
+| 7 | Firebase API-key restrictions, authorised domains, security rules | Not done — needs Firebase console access | Must be reviewed by the project owner in the Firebase/Google Cloud console |
+| 8 | Remove AI Studio-specific operational assumptions | Not done — out of scope for this change | e.g. `vite.config.ts` HMR comments, `.env.example` `APP_URL` note |
+
+Deploying this branch requires running the permission migration on the existing database first (see ADR-0003). Without it, existing reps and managers would lose the ability to add contacts, log interactions, edit memory and manage tasks.
+
 ## Release 2 — Customer 360 and Relationship Intelligence
 
 Start only after the P0 gate passes:
