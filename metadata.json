@@ -1,0 +1,6 @@
+{
+  "name": "MyMark CRM",
+  "description": "AI-Native Customer Relationship Operating System — Know your customers, understand every interaction, and execute every opportunity.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
