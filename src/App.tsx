@@ -356,6 +356,7 @@ export default function App() {
             <AccountsView
               key={`acc-${refreshTick}`}
               currency={currency}
+              permissions={bootstrap.user.permissions}
               selectedAccountId={selectedAccountId}
               onSelectAccount={setSelectedAccountId}
             />

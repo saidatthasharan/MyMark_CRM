@@ -1,6 +1,6 @@
 # MyMark CRM — Roadmap
 
-Each release lists user stories with acceptance criteria (AC), data/API changes, permission rules, tests and rollout notes. A feature is marked **Done** only when it is implemented and covered by automated tests end-to-end through the API. Status reflects branch `claude/customer-360-release-2`.
+Each release lists user stories with acceptance criteria (AC), data/API changes, permission rules, tests and rollout notes. A feature is marked **Done** only when it is implemented and covered by automated tests end-to-end through the API. Status reflects branch `claude/customer-360-release-2`. The Release 2 screens were checked by hand in a browser against the sample workspace (owner and read-only viewer); there are no automated UI tests yet.
 
 Status legend: **Done** · **Partial** · **Planned** · **Blocked**.
 

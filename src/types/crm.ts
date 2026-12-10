@@ -61,6 +61,7 @@ export interface DashboardSummary {
     overdueTasks: number;
     openCommitments: number;
     overdueCommitments: number;
+    proposedCommitments: number;
     commitmentCompletionRate: number;
     avgHealthScore: number;
   };
@@ -122,7 +123,57 @@ export interface ContactRecord {
   sentiment: 'positive' | 'neutral' | 'cautious' | 'negative';
   preferredLanguage: string;
   isPrimary: boolean;
+  relationshipStrength: 'strong' | 'moderate' | 'weak' | 'unknown';
   notes: string | null;
+}
+
+export interface StakeholderRecord extends ContactRecord {
+  interactionCount: number;
+  lastInteractionAt: string | null;
+}
+
+export type RelationshipType = 'reports_to' | 'works_with' | 'influences' | 'sponsors' | 'blocks';
+
+export interface ContactRelationshipRecord {
+  id: number;
+  accountId: number;
+  fromContactId: number;
+  toContactId: number;
+  relationshipType: RelationshipType;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface WorkspaceUser {
+  id: number;
+  fullName: string;
+  email: string;
+  status: string;
+}
+
+export type TimelineKind = 'interaction' | 'commitment' | 'task' | 'opportunity' | 'memory';
+
+export interface TimelineItem {
+  key: string;
+  kind: TimelineKind;
+  event: 'logged' | 'created' | 'proposed' | 'completed' | 'cancelled' | 'stage_changed' | 'recorded';
+  recordId: number;
+  occurredAt: string;
+  title: string;
+  body: string | null;
+  source: string;
+  actor: string | null;
+  contactId: number | null;
+  opportunityId: number | null;
+  status: string | null;
+  meta: Record<string, string | number | boolean | null>;
+}
+
+export interface TimelineResponse {
+  accountId: number;
+  total: number;
+  truncated: boolean;
+  items: TimelineItem[];
 }
 
 export interface LeadRecord {
@@ -197,13 +248,18 @@ export interface CommitmentRecord {
   contactId: number | null;
   opportunityId: number | null;
   interactionId: number | null;
+  ownerUserId: number | null;
+  ownerName?: string | null;
   promisedBy: string;
   title: string;
   description: string | null;
   dueDate: string;
-  status: 'open' | 'at_risk' | 'overdue' | 'completed' | 'cancelled';
+  /** 'proposed' = AI-extracted, awaiting human review */
+  status: 'proposed' | 'open' | 'at_risk' | 'overdue' | 'completed' | 'cancelled';
+  source: 'manual' | 'ai_extraction' | 'copilot';
   sourceQuote: string | null;
   completionEvidence: string | null;
+  cancelReason: string | null;
   completedAt: string | null;
   createdAt: string;
 }

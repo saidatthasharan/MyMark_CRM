@@ -8,7 +8,8 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateShort } from '../lib/api.ts';
-import type { AiBriefingResult, DashboardSummary } from '../types/crm.ts';
+import type { AiBriefingResult, CommitmentRecord, DashboardSummary } from '../types/crm.ts';
+import { CommitmentActionModal } from './customer360/CommitmentLedger.tsx';
 
 interface CommandCentreProps {
   currency: string;
@@ -69,20 +70,9 @@ export function CommandCentreView({
     loadBriefing();
   }, []);
 
-  const handleCompleteCommitment = async (id: number) => {
-    try {
-      await apiRequest(`/api/v1/commitments/${id}`, {
-        method: 'PATCH',
-        body: JSON.stringify({
-          status: 'completed',
-          completionEvidence: 'Marked completed from Executive Command Centre',
-        }),
-      });
-      await loadDashboard();
-    } catch (err) {
-      console.error('Complete commitment error:', err);
-    }
-  };
+  // Completion notes are required (commitment ledger rule), so completion opens a dialog.
+  const [completing, setCompleting] = useState<CommitmentRecord | null>(null);
+
 
   const handleCompleteTask = async (id: number) => {
     try {
@@ -320,7 +310,7 @@ export function CommandCentreView({
                     </div>
                     <button
                       type="button"
-                      onClick={() => handleCompleteCommitment(c.id)}
+                      onClick={() => setCompleting(c)}
                       className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 transition-colors shrink-0 cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
@@ -501,6 +491,18 @@ export function CommandCentreView({
           </div>
         </div>
       </div>
+
+      {completing && (
+        <CommitmentActionModal
+          mode="complete"
+          commitment={completing}
+          onClose={() => setCompleting(null)}
+          onDone={async () => {
+            setCompleting(null);
+            await loadDashboard();
+          }}
+        />
+      )}
     </div>
   );
 }

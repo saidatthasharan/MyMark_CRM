@@ -147,7 +147,7 @@ export function ExecutionView({ onOpenAccount }: ExecutionViewProps) {
                             : 'text-amber-700'
                       }`}
                     >
-                      {c.status.replace('_', ' ')}
+                      {c.status === 'proposed' ? 'Needs review (AI-detected)' : c.status.replace('_', ' ')}
                     </span>
                   </div>
 
@@ -162,7 +162,17 @@ export function ExecutionView({ onOpenAccount }: ExecutionViewProps) {
                   )}
                 </div>
 
-                {c.status !== 'completed' ? (
+                {c.status === 'proposed' ? (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAccount(c.accountId)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-indigo-700 border border-indigo-200 rounded-lg hover:bg-indigo-50 shrink-0 cursor-pointer"
+                  >
+                    <span>Review in Customer 360</span>
+                  </button>
+                ) : c.status === 'cancelled' ? (
+                  <span className="text-xs font-mono text-slate-500 shrink-0">Cancelled</span>
+                ) : c.status !== 'completed' ? (
                   <button
                     type="button"
                     onClick={() => setFulfillingCommitment(c)}
@@ -285,19 +295,27 @@ function FulfillCommitmentModal({
 }) {
   const [evidence, setEvidence] = useState('');
   const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!evidence.trim()) {
+      setError('Completion notes are required — describe what was delivered.');
+      return;
+    }
     setSaving(true);
+    setError(null);
     try {
       await apiRequest(`/api/v1/commitments/${commitment.id}`, {
         method: 'PATCH',
         body: JSON.stringify({
           status: 'completed',
-          completionEvidence: evidence.trim() || 'Delivered and confirmed with customer.',
+          completionEvidence: evidence.trim(),
         }),
       });
       await onFulfilled();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not complete the commitment.');
     } finally {
       setSaving(false);
     }
@@ -316,6 +334,11 @@ function FulfillCommitmentModal({
         </div>
         <form onSubmit={handleSubmit} className="mt-4 space-y-3">
           <p className="text-xs text-slate-600">{commitment.title}</p>
+          {error && (
+            <p role="alert" className="text-xs text-red-700 bg-red-50 border border-red-200 rounded-lg p-2.5">
+              {error}
+            </p>
+          )}
           <textarea
             rows={3}
             required

@@ -13,9 +13,14 @@ import {
 } from 'lucide-react';
 import { apiRequest, formatCurrency, formatDateShort } from '../lib/api.ts';
 import type { AccountDetail360, AccountRecord } from '../types/crm.ts';
+import { TimelinePanel } from './customer360/TimelinePanel.tsx';
+import { StakeholderMap } from './customer360/StakeholderMap.tsx';
+import { CommitmentLedger } from './customer360/CommitmentLedger.tsx';
+import { ErrorBanner, errorMessage } from './customer360/shared.tsx';
 
 interface AccountsViewProps {
   currency: string;
+  permissions: string[];
   selectedAccountId: number | null;
   onSelectAccount: (id: number | null) => void;
 }
@@ -39,6 +44,7 @@ const MEMORY_TYPE_LABELS: Record<string, string> = {
 
 export function AccountsView({
   currency,
+  permissions,
   selectedAccountId,
   onSelectAccount,
 }: AccountsViewProps) {
@@ -48,26 +54,32 @@ export function AccountsView({
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [showNewModal, setShowNewModal] = useState(false);
+  const [listError, setListError] = useState<string | null>(null);
+  const [detailError, setDetailError] = useState<string | null>(null);
+  const canWriteAccounts = permissions.includes('accounts:write');
 
   const loadAccounts = async () => {
     setLoading(true);
+    setListError(null);
     try {
       const data = await apiRequest<{ accounts: AccountRecord[] }>('/api/v1/accounts');
       setAccounts(data.accounts);
     } catch (err) {
-      console.error('Load accounts failed:', err);
+      setListError(errorMessage(err, 'Could not load accounts.'));
     } finally {
       setLoading(false);
     }
   };
 
-  const loadAccountDetail = async (id: number) => {
-    setLoading(true);
+  const loadAccountDetail = async (id: number, opts: { quiet?: boolean } = {}) => {
+    if (!opts.quiet) setLoading(true);
+    setDetailError(null);
     try {
       const data = await apiRequest<AccountDetail360>(`/api/v1/accounts/${id}`);
       setDetail(data);
     } catch (err) {
-      console.error('Load account 360 failed:', err);
+      setDetail(null);
+      setDetailError(errorMessage(err, 'Could not load this customer.'));
     } finally {
       setLoading(false);
     }
@@ -82,14 +94,35 @@ export function AccountsView({
     }
   }, [selectedAccountId]);
 
-  if (selectedAccountId && detail) {
+  if (selectedAccountId && detail && detail.account.id === selectedAccountId) {
     return (
       <Customer360Detail
         detail={detail}
         currency={currency}
+        permissions={permissions}
         onBack={() => onSelectAccount(null)}
-        onRefresh={() => loadAccountDetail(selectedAccountId)}
+        onRefresh={() => loadAccountDetail(selectedAccountId, { quiet: true })}
       />
+    );
+  }
+
+  if (selectedAccountId) {
+    return (
+      <div className="space-y-4">
+        <button
+          type="button"
+          onClick={() => onSelectAccount(null)}
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-500 hover:text-slate-900 cursor-pointer"
+        >
+          <ArrowLeft className="w-3.5 h-3.5" />
+          <span>Back to Accounts</span>
+        </button>
+        {detailError ? (
+          <ErrorBanner message={detailError} onRetry={() => loadAccountDetail(selectedAccountId)} />
+        ) : (
+          <div className="py-16 text-center text-sm text-slate-400">Loading Customer 360…</div>
+        )}
+      </div>
     );
   }
 
@@ -117,15 +150,19 @@ export function AccountsView({
             Unified company and individual customer records with Customer 360 memory.
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => setShowNewModal(true)}
-          className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>New Account</span>
-        </button>
+        {canWriteAccounts && (
+          <button
+            type="button"
+            onClick={() => setShowNewModal(true)}
+            className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>New Account</span>
+          </button>
+        )}
       </div>
+
+      {listError && <ErrorBanner message={listError} onRetry={loadAccounts} />}
 
       {/* Filter & Search Bar */}
       <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
@@ -260,11 +297,13 @@ export function AccountsView({
 function Customer360Detail({
   detail,
   currency,
+  permissions,
   onBack,
   onRefresh,
 }: {
   detail: AccountDetail360;
   currency: string;
+  permissions: string[];
   onBack: () => void;
   onRefresh: () => Promise<void>;
 }) {
@@ -275,25 +314,48 @@ function Customer360Detail({
   const [showLogInteraction, setShowLogInteraction] = useState(false);
   const [showAddContact, setShowAddContact] = useState(false);
   const [showAddMemory, setShowAddMemory] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const can = (p: string) => permissions.includes(p);
+
+  const refreshAll = async () => {
+    await onRefresh();
+    setRefreshKey((k) => k + 1);
+  };
 
   const handleStatusChange = async (status: AccountRecord['status']) => {
-    await apiRequest(`/api/v1/accounts/${account.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status }),
-    });
-    await onRefresh();
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/accounts/${account.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status }),
+      });
+      await refreshAll();
+    } catch (err) {
+      setActionError(errorMessage(err, 'Could not update the account status.'));
+    }
   };
 
   const handleVerifyMemory = async (memoryId: number, current: boolean) => {
-    await apiRequest(`/api/v1/memories/${memoryId}`, {
-      method: 'PATCH',
-      body: JSON.stringify({
-        verified: !current,
-        memoryType: !current ? 'verified_fact' : 'ai_inference',
-      }),
-    });
-    await onRefresh();
+    setActionError(null);
+    try {
+      await apiRequest(`/api/v1/memories/${memoryId}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          verified: !current,
+          memoryType: !current ? 'verified_fact' : 'ai_inference',
+        }),
+      });
+      await refreshAll();
+    } catch (err) {
+      setActionError(errorMessage(err, 'Could not update this memory.'));
+    }
   };
+
+  const proposedCount = detail.commitments.filter((c) => c.status === 'proposed').length;
+  const activeCommitments = detail.commitments.filter(
+    (c) => c.status === 'open' || c.status === 'at_risk' || c.status === 'overdue'
+  ).length;
 
   return (
     <div className="space-y-6">
@@ -329,48 +391,60 @@ function Customer360Detail({
 
         <div className="flex flex-wrap items-center gap-2.5">
           <select
+            aria-label="Account status"
             value={account.status}
+            disabled={!can('accounts:write')}
             onChange={(e) => handleStatusChange(e.target.value as AccountRecord['status'])}
-            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900"
+            className="px-3 py-2 text-xs font-medium bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-slate-900 disabled:opacity-60"
           >
             <option value="active">Active Customer</option>
             <option value="prospect">Prospect</option>
             <option value="at_risk">At Risk</option>
             <option value="churned">Churned</option>
           </select>
-          <button
-            type="button"
-            onClick={() => setShowAddContact(true)}
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
-          >
-            <UserPlus className="w-3.5 h-3.5" />
-            <span>Add Stakeholder</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowLogInteraction(true)}
-            className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap cursor-pointer"
-          >
-            <MessageSquarePlus className="w-3.5 h-3.5" />
-            <span>Log Interaction</span>
-          </button>
+          {can('contacts:write') && (
+            <button
+              type="button"
+              onClick={() => setShowAddContact(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap cursor-pointer"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              <span>Add Stakeholder</span>
+            </button>
+          )}
+          {can('interactions:write') && (
+            <button
+              type="button"
+              onClick={() => setShowLogInteraction(true)}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5" />
+              <span>Log Interaction</span>
+            </button>
+          )}
         </div>
       </div>
+
+      {actionError && <ErrorBanner message={actionError} />}
 
       {/* Customer 360 Navigation Tabs */}
       <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit overflow-x-auto max-w-full">
         {(
           [
-            ['timeline', `Timeline (${detail.interactions.length})`],
+            ['timeline', 'Timeline'],
             ['stakeholders', `Stakeholders (${detail.contacts.length})`],
             ['memory', `Customer Memory (${detail.memories.length})`],
             ['deals', `Opportunities (${detail.opportunities.length})`],
-            ['commitments', `Commitments & Tasks (${detail.commitments.length + detail.tasks.length})`],
+            [
+              'commitments',
+              `Commitments (${activeCommitments}${proposedCount > 0 ? ` · ${proposedCount} to review` : ''})`,
+            ],
           ] as const
         ).map(([key, label]) => (
           <button
             key={key}
             type="button"
+            aria-pressed={activeTab === key}
             onClick={() => setActiveTab(key)}
             className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
               activeTab === key
@@ -387,142 +461,26 @@ function Customer360Detail({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-8">
           {activeTab === 'timeline' && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-5">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h2 className="font-display text-sm font-semibold text-slate-900">
-                  Chronological Interaction History
-                </h2>
-                <span className="text-xs text-slate-500">
-                  Preserves original language & provenance
-                </span>
-              </div>
-
-              {detail.interactions.length === 0 ? (
-                <div className="py-10 text-center space-y-2">
-                  <p className="text-sm text-slate-500">No interactions recorded yet.</p>
-                  <button
-                    type="button"
-                    onClick={() => setShowLogInteraction(true)}
-                    className="text-xs font-medium text-slate-900 underline cursor-pointer"
-                  >
-                    Log first call, meeting, or multilingual message
-                  </button>
-                </div>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {detail.interactions.map((item) => (
-                    <div key={item.id} className="py-4 first:pt-0 space-y-2">
-                      <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500">
-                        <div className="flex items-center gap-2">
-                          <span className="font-medium text-slate-800 capitalize">
-                            {item.channel.replace('_', ' ')}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <span>{item.provenanceSource}</span>
-                          <span aria-hidden="true">·</span>
-                          <span className="font-mono uppercase">{item.originalLanguage}</span>
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={`capitalize ${
-                              item.sentiment === 'positive'
-                                ? 'text-emerald-700'
-                                : item.sentiment === 'negative' || item.sentiment === 'cautious'
-                                  ? 'text-amber-700'
-                                  : ''
-                            }`}
-                          >
-                            {item.sentiment}
-                          </span>
-                        </div>
-                        <span className="font-mono tabular-nums">
-                          {formatDateShort(item.occurredAt)}
-                        </span>
-                      </div>
-
-                      <h3 className="text-sm font-semibold text-slate-900">{item.subject}</h3>
-                      {item.extractedSummary && (
-                        <p className="text-sm text-slate-700 leading-relaxed">
-                          {item.extractedSummary}
-                        </p>
-                      )}
-                      <p className="text-xs text-slate-500 bg-slate-50 p-3 rounded-lg leading-relaxed">
-                        {item.rawContent}
-                      </p>
-
-                      {item.extractedSignals &&
-                        ((item.extractedSignals.promises?.length ?? 0) > 0 ||
-                          (item.extractedSignals.objections?.length ?? 0) > 0) && (
-                          <div className="pt-1 text-xs text-slate-600 space-y-1">
-                            {item.extractedSignals.promises?.map((p, i) => (
-                              <p key={i}>
-                                <span className="font-medium text-slate-900">Promise captured:</span>{' '}
-                                {p}
-                              </p>
-                            ))}
-                            {item.extractedSignals.objections?.map((o, i) => (
-                              <p key={i}>
-                                <span className="font-medium text-amber-700">Objection:</span> {o}
-                              </p>
-                            ))}
-                          </div>
-                        )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <TimelinePanel
+              accountId={account.id}
+              contacts={detail.contacts}
+              opportunities={detail.opportunities}
+              refreshKey={refreshKey}
+              canLogInteraction={can('interactions:write')}
+              onLogInteraction={() => setShowLogInteraction(true)}
+            />
           )}
 
           {activeTab === 'stakeholders' && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6">
-              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-                <h2 className="font-display text-sm font-semibold text-slate-900">
-                  Relationship & Stakeholder Map
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setShowAddContact(true)}
-                  className="text-xs font-medium text-slate-900 hover:underline cursor-pointer"
-                >
-                  + Add stakeholder
-                </button>
-              </div>
-              {detail.contacts.length === 0 ? (
-                <p className="py-8 text-sm text-slate-500">
-                  No stakeholders mapped yet. Identify decision-makers, champions, and approvers.
-                </p>
-              ) : (
-                <div className="divide-y divide-slate-100">
-                  {detail.contacts.map((c) => (
-                    <div key={c.id} className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                      <div>
-                        <p className="text-sm font-semibold text-slate-900">
-                          {c.firstName} {c.lastName}{' '}
-                          {c.isPrimary && (
-                            <span className="text-xs font-normal text-slate-500">· Primary</span>
-                          )}
-                        </p>
-                        <p className="text-xs text-slate-600 mt-0.5">
-                          {c.jobTitle || 'Stakeholder'}
-                          {c.department ? ` · ${c.department}` : ''}
-                        </p>
-                        <p className="text-xs text-slate-500 mt-0.5">
-                          {[c.email, c.phone].filter(Boolean).join(' · ') || 'No contact details'}
-                        </p>
-                      </div>
-                      <div className="text-left sm:text-right text-xs">
-                        <p className="font-semibold text-slate-900">
-                          {ROLE_LABELS[c.relationshipRole] || c.relationshipRole}
-                        </p>
-                        <p className="text-slate-500 mt-0.5 capitalize">
-                          {c.influenceLevel} influence · {c.sentiment} sentiment · {c.preferredLanguage.toUpperCase()}
-                        </p>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
+            <StakeholderMap
+              accountId={account.id}
+              refreshKey={refreshKey}
+              canEdit={can('contacts:write')}
+              onAddStakeholder={() => setShowAddContact(true)}
+              onChanged={() => {
+                void onRefresh();
+              }}
+            />
           )}
 
           {activeTab === 'memory' && (
@@ -534,13 +492,15 @@ function Customer360Detail({
                     Customer Memory Engine
                   </h2>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowAddMemory(true)}
-                  className="text-xs font-medium text-slate-900 hover:underline cursor-pointer"
-                >
-                  + Record memory
-                </button>
+                {can('memories:write') && (
+                  <button
+                    type="button"
+                    onClick={() => setShowAddMemory(true)}
+                    className="text-xs font-medium text-slate-900 hover:underline cursor-pointer"
+                  >
+                    + Record memory
+                  </button>
+                )}
               </div>
               {detail.memories.length === 0 ? (
                 <p className="py-8 text-sm text-slate-500">
@@ -573,13 +533,18 @@ function Customer360Detail({
                           Source: {mem.sourceRef} · {formatDateShort(mem.createdAt)}
                         </p>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => handleVerifyMemory(mem.id, mem.verified)}
-                        className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 shrink-0 cursor-pointer"
-                      >
-                        {mem.verified ? 'Verified' : 'Verify Fact'}
-                      </button>
+                      {can('memories:write') ? (
+                        <button
+                          type="button"
+                          onClick={() => handleVerifyMemory(mem.id, mem.verified)}
+                          title={mem.verified ? 'Click to mark as unverified' : 'Confirm this is accurate'}
+                          className="px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 shrink-0 cursor-pointer"
+                        >
+                          {mem.verified ? 'Verified' : 'Verify Fact'}
+                        </button>
+                      ) : (
+                        <span className="text-xs text-slate-500 shrink-0">{mem.verified ? 'Verified' : 'Unverified'}</span>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -634,52 +599,16 @@ function Customer360Detail({
           )}
 
           {activeTab === 'commitments' && (
-            <div className="bg-white border border-slate-200 rounded-xl p-6 space-y-6">
-              <div>
-                <h2 className="font-display text-sm font-semibold text-slate-900 pb-3 border-b border-slate-100">
-                  Account Commitments
-                </h2>
-                {detail.commitments.length === 0 ? (
-                  <p className="py-6 text-sm text-slate-500">No commitments logged for this account.</p>
-                ) : (
-                  <div className="divide-y divide-slate-100">
-                    {detail.commitments.map((c) => (
-                      <div key={c.id} className="py-3.5 flex items-start justify-between gap-4">
-                        <div>
-                          <p className="text-sm font-medium text-slate-900">{c.title}</p>
-                          <p className="text-xs text-slate-500 mt-0.5">
-                            Promised by {c.promisedBy} · Due {formatDateShort(c.dueDate)} ·{' '}
-                            <span className="capitalize">{c.status}</span>
-                          </p>
-                          {c.sourceQuote && (
-                            <p className="text-xs text-slate-500 italic mt-1">“{c.sourceQuote}”</p>
-                          )}
-                        </div>
-                        {c.status !== 'completed' && (
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await apiRequest(`/api/v1/commitments/${c.id}`, {
-                                method: 'PATCH',
-                                body: JSON.stringify({
-                                  status: 'completed',
-                                  completionEvidence: 'Verified in Customer 360',
-                                }),
-                              });
-                              await onRefresh();
-                            }}
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 border border-slate-200 rounded-md hover:bg-slate-50 shrink-0 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                            <span>Fulfill</span>
-                          </button>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            <CommitmentLedger
+              accountId={account.id}
+              commitments={detail.commitments}
+              tasks={detail.tasks}
+              contacts={detail.contacts}
+              opportunities={detail.opportunities}
+              interactions={detail.interactions}
+              canEdit={can('commitments:write')}
+              onChanged={refreshAll}
+            />
           )}
         </div>
 
@@ -753,7 +682,7 @@ function Customer360Detail({
           onClose={() => setShowLogInteraction(false)}
           onSaved={async () => {
             setShowLogInteraction(false);
-            await onRefresh();
+            await refreshAll();
           }}
         />
       )}
@@ -764,7 +693,7 @@ function Customer360Detail({
           onClose={() => setShowAddContact(false)}
           onSaved={async () => {
             setShowAddContact(false);
-            await onRefresh();
+            await refreshAll();
           }}
         />
       )}
@@ -775,7 +704,7 @@ function Customer360Detail({
           onClose={() => setShowAddMemory(false)}
           onSaved={async () => {
             setShowAddMemory(false);
-            await onRefresh();
+            await refreshAll();
           }}
         />
       )}

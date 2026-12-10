@@ -86,6 +86,7 @@ export function CopilotDrawer({
             title: action.title,
             dueDate: action.dueDate,
             sourceQuote: action.rationale,
+            source: 'copilot', // recorded in the ledger + audit log as an approved AI proposal
           }),
         });
       } else {
