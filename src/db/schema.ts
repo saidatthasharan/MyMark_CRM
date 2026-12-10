@@ -141,6 +141,42 @@ export const users = pgTable(
   (t) => [index('idx_users_tenant').on(t.tenantId)]
 );
 
+/**
+ * Workspace invitations (Issue #3). Only a SHA-256 hash of the invitation token is stored;
+ * the plaintext token is shown once to the inviter as a copyable link and never persisted.
+ * Status is derived: accepted (acceptedAt) / revoked (revokedAt) / expired (expiresAt < now) / pending.
+ */
+export const workspaceInvitations = pgTable(
+  'workspace_invitations',
+  {
+    id: serial('id').primaryKey(),
+    tenantId: integer('tenant_id')
+      .references(() => tenants.id, { onDelete: 'cascade' })
+      .notNull(),
+    email: text('email').notNull(), // normalised: trimmed + lower-case
+    roleId: integer('role_id')
+      .references(() => roles.id, { onDelete: 'cascade' })
+      .notNull(),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at').notNull(),
+    invitedByUserId: integer('invited_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    sendCount: integer('send_count').notNull().default(1),
+    lastSentAt: timestamp('last_sent_at').defaultNow().notNull(),
+    acceptedAt: timestamp('accepted_at'),
+    acceptedByUserId: integer('accepted_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    revokedAt: timestamp('revoked_at'),
+    revokedByUserId: integer('revoked_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (t) => [
+    index('idx_workspace_invitations_tenant').on(t.tenantId, t.createdAt),
+    // At most one open (not accepted, not revoked) invitation per email per workspace.
+    uniqueIndex('uq_workspace_invitations_open_email')
+      .on(t.tenantId, t.email)
+      .where(sql`${t.acceptedAt} IS NULL AND ${t.revokedAt} IS NULL`),
+  ]
+);
+
 // ============================================================================
 // 2. CRM CORE — ACCOUNTS (CUSTOMER 360), CONTACTS, RELATIONSHIPS
 // ============================================================================
