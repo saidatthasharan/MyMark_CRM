@@ -40,3 +40,26 @@
 ::-webkit-scrollbar-thumb:hover {
   background: #94a3b8;
 }
+
+
+/* MyMark ERP Ops shared visual language — harmonised product layer */
+@layer base {
+  :root {
+    --mymark-midnight: #211B42; --mymark-midnight-raised: #2C2554; --mymark-midnight-line: #3A3366;
+    --mymark-violet: #6655D9; --mymark-violet-hover: #5443C6; --mymark-violet-tint: #EFEDFC;
+    --mymark-canvas: #F5F6FA; --mymark-surface: #FFFFFF; --mymark-border: #E4E6EE;
+    --mymark-ink: #17162B; --mymark-muted: #585C72;
+    --color-accent-indigo: var(--mymark-violet); --color-accent-indigo-hover: var(--mymark-violet-hover); --brand: var(--mymark-violet);
+  }
+  body { background-color: var(--mymark-canvas); color: var(--mymark-ink); }
+  :where(button, a, input, select, textarea, [role="button"]):focus-visible { outline: 2px solid var(--mymark-violet); outline-offset: 2px; }
+}
+[class~="bg-slate-900"] { background-color: var(--mymark-midnight); }
+[class~="hover:bg-slate-800"]:hover { background-color: var(--mymark-midnight-raised); }
+[class~="bg-blue-600"], [class~="bg-blue-700"] { background-color: var(--mymark-violet); }
+[class~="hover:bg-blue-700"]:hover, [class~="hover:bg-blue-800"]:hover { background-color: var(--mymark-violet-hover); }
+[class~="text-blue-600"], [class~="text-blue-700"], [class~="text-blue-800"] { color: var(--mymark-violet); }
+[class~="border-blue-200"], [class~="border-blue-300"] { border-color: #D7D2F7; }
+[class~="bg-blue-50"] { background-color: var(--mymark-violet-tint); }
+:where(button, [role="button"], a) { transition-property: color, background-color, border-color, box-shadow, transform; transition-duration: 160ms; transition-timing-function: cubic-bezier(.2,0,0,1); }
+@media (prefers-reduced-motion: reduce) { :where(button, [role="button"], a) { transition-duration: 0.01ms !important; } }
