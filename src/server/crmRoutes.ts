@@ -30,6 +30,7 @@ import { requirePermission } from './permissions.ts';
 import { resolveTenantContext, writeAuditLog, type TenantContext } from './context.ts';
 import { decorateCommitments, registerCustomer360Routes } from './customer360.ts';
 import { registerInvitationRoutes } from './invitationRoutes.ts';
+import { registerErpRoutes } from './erp/erpRoutes.ts';
 import { findActiveAccount, validateLinkedRecords } from './recordGuards.ts';
 import {
   deriveCommitmentStatus,
@@ -47,6 +48,7 @@ export const crmRouter = Router();
 crmRouter.use(requireAuth);
 registerCustomer360Routes(crmRouter);
 registerInvitationRoutes(crmRouter);
+registerErpRoutes(crmRouter);
 
 function isSafeHttpUrl(url: string | undefined | null): boolean {
   if (!url) return true;
