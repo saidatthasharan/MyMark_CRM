@@ -48,6 +48,12 @@ describe.skipIf(!integrationEnabled)('MyCuRe ⇄ ERP adapter integration', () =>
         if (req.url!.includes('/ar-summary')) return json(200, { outstanding: 0, overdue: 0, openInvoices: 0 });
         if (req.url!.includes('/invoices')) return json(200, { data: [] });
         if (req.url!.startsWith('/erp/v1/items')) return json(200, { data: [{ itemCode: 'POC-BOARD', name: 'Board' }] });
+        // Existing ERP customers: each tenant only "has" ids carrying its own prefix (like separate sites).
+        if (req.method === 'GET' && req.url!.startsWith('/erp/v1/customers?')) return json(200, { data: [{ id: `${claims.tenant_id}:Existing Co`, name: 'Existing Co' }] });
+        if (req.method === 'GET' && req.url!.startsWith('/erp/v1/customers/')) {
+          const id = decodeURIComponent(req.url!.slice('/erp/v1/customers/'.length));
+          return id.startsWith(`${claims.tenant_id}:`) ? json(200, { id, name: id.split(':')[1] }) : json(404, { error: { code: 'NOT_FOUND' } });
+        }
         json(404, { error: { code: 'NOT_FOUND' } });
       });
     });
@@ -217,5 +223,35 @@ describe.skipIf(!integrationEnabled)('MyCuRe ⇄ ERP adapter integration', () =>
     expect(audit[0].n).toBe(1);
     const bad = await request(app).post('/api/integrations/erp/events').set('Content-Type', 'application/json').send('{}');
     expect(bad.status).toBe(401);
+  });
+
+  it('E09 links an account to an EXISTING ERP customer (R1): no duplicate created, one ERP customer per account, tenant-checked', async () => {
+    const accs = await sql<{ id: number }>('SELECT id FROM accounts WHERE tenant_id = $1 AND id <> $2 ORDER BY id LIMIT 2', [tenantA, accountA]);
+    const [a2, a3] = accs.map((a) => a.id);
+    const createsBefore = calls.filter((c) => c.method === 'POST' && c.path === '/erp/v1/customers').length;
+    const search = await as(app, 'erp-victor').get('/api/v1/erp/customers?search=Existing');
+    expect(search.status).toBe(200);
+    expect(search.body.customers[0]).toMatchObject({ id: 'tenant-a:Existing Co', linkedAccountId: null });
+    expect((await as(app, 'erp-victor').post(`/api/v1/accounts/${a2}/erp-link`, { erpCustomerId: 'tenant-a:Existing Co' })).status).toBe(403);
+    const link = await as(app, 'erp-rita').post(`/api/v1/accounts/${a2}/erp-link`, { erpCustomerId: 'tenant-a:Existing Co' });
+    expect(link.status).toBe(200);
+    expect(link.body).toMatchObject({ created: false, erpCustomerId: 'tenant-a:Existing Co' });
+    expect(calls.filter((c) => c.method === 'POST' && c.path === '/erp/v1/customers').length).toBe(createsBefore);
+    expect(calls.at(-1)).toMatchObject({ method: 'GET', scope: 'customers:read', tenant: 'tenant-a' });
+    expect((await as(app, 'erp-rita').post(`/api/v1/accounts/${a2}/erp-link`, { erpCustomerId: 'tenant-a:Existing Co' })).status).toBe(200);
+    const dup = await as(app, 'erp-rita').post(`/api/v1/accounts/${a3}/erp-link`, { erpCustomerId: 'tenant-a:Existing Co' });
+    expect(dup.status).toBe(409);
+    expect(dup.body.code).toBe('ERP_CUSTOMER_ALREADY_LINKED');
+    const relink = await as(app, 'erp-rita').post(`/api/v1/accounts/${a2}/erp-link`, { erpCustomerId: 'tenant-a:Other Co' });
+    expect(relink.status).toBe(409);
+    expect(relink.body.code).toBe('ACCOUNT_ALREADY_LINKED');
+    const [{ id: b2 }] = await sql<{ id: number }>('SELECT id FROM accounts WHERE tenant_id = $1 AND id <> $2 ORDER BY id LIMIT 1', [tenantB, accountB]);
+    const cross = await as(app, 'erp-bob').post(`/api/v1/accounts/${b2}/erp-link`, { erpCustomerId: 'tenant-a:Existing Co' });
+    expect(cross.status).toBe(404);
+    expect((await as(app, 'erp-rita').post(`/api/v1/accounts/${a3}/erp-link`, { erpCustomerId: 'x', extra: 1 })).status).toBe(400);
+    const after = await as(app, 'erp-alice').get('/api/v1/erp/customers');
+    expect(after.body.customers[0].linkedAccountId).toBe(a2);
+    const audit = await sql("SELECT count(*)::int AS n FROM audit_logs WHERE tenant_id = $1 AND action = 'erp.customer_linked_existing'", [tenantA]);
+    expect(audit[0].n).toBe(1);
   });
 });

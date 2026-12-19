@@ -147,4 +147,22 @@ describe.skipIf(!enabled)('LIVE MyCuRe -> adapter -> ERPNext end-to-end', () => 
     expect(resA.status).toBe(200);
     expect(((await resA.json()) as any).mymarkRef).toBe(`mycure-e2e-${RUN}-t${tenantA}-account-${accountA}`);
   });
+
+  it('L07 R1 live: link to an EXISTING ERPNext customer with real invoices; tenant-b cannot link it', async () => {
+    const [{ id: a2 }] = await sql<{ id: number }>('SELECT id FROM accounts WHERE tenant_id = $1 AND id <> $2 ORDER BY id LIMIT 1', [tenantA, accountA]);
+    const found = await as(app, 'e2e-alice').get('/api/v1/erp/customers?search=POC%20Customer%20A1');
+    expect(found.status).toBe(200);
+    expect(found.body.customers.map((c: any) => c.id)).toContain('POC Customer A1');
+    const link = await as(app, 'e2e-alice').post(`/api/v1/accounts/${a2}/erp-link`, { erpCustomerId: 'POC Customer A1' });
+    expect(link.status).toBe(200);
+    expect(link.body.created).toBe(false);
+    const fin = await as(app, 'e2e-alice').get(`/api/v1/accounts/${a2}/erp-finance`);
+    expect(fin.status).toBe(200);
+    expect(fin.body.receivables.outstanding).toBeGreaterThan(0);
+    expect(fin.body.invoices.length).toBeGreaterThan(0);
+    out['existingCustomerLinkA'] = { erpCustomerId: link.body.erpCustomerId, outstanding: fin.body.receivables.outstanding, invoices: fin.body.invoices.length };
+    const [{ id: b2 }] = await sql<{ id: number }>('SELECT id FROM accounts WHERE tenant_id = $1 AND id <> $2 ORDER BY id LIMIT 1', [tenantB, accountB]);
+    const cross = await as(app, 'e2e-bob').post(`/api/v1/accounts/${b2}/erp-link`, { erpCustomerId: 'POC Customer A1' });
+    expect(cross.status).toBe(404); // exists only in tenant-a (checked in the ERPNext databases)
+  });
 });

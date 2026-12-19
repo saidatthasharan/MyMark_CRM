@@ -24,7 +24,8 @@ Errors are JSON `{ "error": "<human message>", "code": "<machine code>" }`.
 |---|---|---|
 | `GET /erp/status` | integrations:manage | Returns `{configured, connected, reachable, integrationStatus, lastSyncAt}`. `reachable` means the adapter accepted this workspace's token. |
 | `GET /erp/items?search=&limit=` | opportunities:read | Lists sellable ERP items, for building sales-order lines. |
-| `POST /accounts/:id/erp-link` | accounts:write | Creates the ERP customer for the account (201), or returns the existing link (200). |
+| `GET /erp/customers?search=&limit=` | accounts:read | Searches ERP customers in this workspace's ERP tenant. Each result shows `linkedAccountId` if it is already linked. |
+| `POST /accounts/:id/erp-link` | accounts:write | With no body: creates the ERP customer (201), or returns the existing link (200). With `{erpCustomerId}`: links to that **existing** ERP customer, creating nothing (200). An ID from another tenant returns 404. A customer already linked to another account returns `409 ERP_CUSTOMER_ALREADY_LINKED`. An account already linked elsewhere returns `409 ACCOUNT_ALREADY_LINKED`. |
 | `GET /accounts/:id/erp-finance` | accounts:read | Returns the linked customer's ERP receivables summary and latest 20 submitted invoices. Returns `404 ERP_NOT_LINKED` if the account is not linked yet. |
 | `POST /opportunities/:id/erp-sales-order` | opportunities:write | For a **won** opportunity: links the account if needed, then creates the ERP sales order. Body: `{deliveryDate: "YYYY-MM-DD", submit?: boolean, lines: [{itemCode, qty, rate?, warehouse?}]}`. Returns 201 when created, or 200 with the existing order. |
 | `POST /api/integrations/erp/events` (outside `/api/v1`) | adapter signature | Inbound adapter events |
@@ -50,8 +51,8 @@ These are environment variable names only. Values belong in the deployment's sec
 | Name | Meaning |
 |---|---|
 | `ERP_ADAPTER_URL` | Adapter base URL |
-| `ERP_ADAPTER_CLIENT_ID` | MyCuRe's client ID at the adapter (e.g. `mycure`) |
-| `ERP_ADAPTER_SIGNING_KEY` | HS256 key shared with the adapter for that client |
+| `ERP_ADAPTER_CLIENT_ID` | MyCuRe's client ID at the adapter. Use one per environment, e.g. `mycure-staging` and `mycure-prod`. |
+| `ERP_ADAPTER_SIGNING_KEY` | HS256 key for that client. Rotate it without downtime: see the adapter README, "Client keys". |
 | `ERP_ADAPTER_TENANT_MAP` | JSON object mapping CRM tenant IDs to adapter tenant IDs, e.g. `{"12":"tenant-a"}` |
 | `ERP_EVENTS_SIGNING_KEY` | Key the adapter uses to sign events sent to MyCuRe |
 | `ERP_IDEMPOTENCY_PREFIX` | Optional, default `mycure`. Must be unique per CRM installation or database. |
@@ -60,6 +61,7 @@ These are environment variable names only. Values belong in the deployment's sec
 
 - `tests/unit/erpAdapterClient.test.ts`: configuration rules, token format, event signatures.
 - `tests/integration/erp-integration.test.ts`: real PostgreSQL plus a stand-in adapter that checks tokens like the real one. Covers permissions, tenant isolation, idempotency, error translation and signed events.
+- Linking to an existing customer is tested by E09 (stand-in adapter) and L07 (live).
 - `tests/integration/erp-e2e.test.ts`: **live** chain, MyCuRe → real adapter → ERPNext tenant-a and tenant-b → webhooks → adapter → MyCuRe. Runs only with `ERP_E2E=1` and a running adapter.
 
 ## Known gaps

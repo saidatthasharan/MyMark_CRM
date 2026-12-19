@@ -121,6 +121,51 @@ async function ensureCustomerLink(ctx: TenantContext, accountId: number) {
   return { mapping: mapping!, created: true, integration };
 }
 
+/**
+ * Links a CRM account to an ERP customer that ALREADY exists in the workspace's ERP tenant (review
+ * finding R1: creating a new customer every time duplicated customers the ERP already had).
+ * The adapter confirms the customer exists in THIS workspace's ERP tenant (another tenant's id is 404).
+ * One ERP customer may be linked to only one CRM account per workspace.
+ */
+async function linkExistingCustomer(ctx: TenantContext, accountId: number, erpCustomerId: string) {
+  const integration = await activeErpIntegration(ctx.tenantId);
+  const account = await findActiveAccount(ctx.tenantId, accountId);
+  if (!account) throw new ErpIntegrationError(404, 'NOT_FOUND', 'Account not found.');
+  const existing = await findMapping(ctx.tenantId, integration.id, 'account', accountId, ERP_CUSTOMER);
+  if (existing) {
+    if (existing.externalId === erpCustomerId) return { mapping: existing, created: false };
+    throw new ErpIntegrationError(409, 'ACCOUNT_ALREADY_LINKED', `This account is already linked to ERP customer ${existing.externalId}.`);
+  }
+  const [taken] = await db
+    .select({ localId: externalRecordMappings.localId })
+    .from(externalRecordMappings)
+    .where(
+      and(
+        eq(externalRecordMappings.tenantId, ctx.tenantId),
+        eq(externalRecordMappings.integrationId, integration.id),
+        eq(externalRecordMappings.localEntity, 'account'),
+        eq(externalRecordMappings.externalEntity, ERP_CUSTOMER),
+        eq(externalRecordMappings.externalId, erpCustomerId)
+      )
+    )
+    .limit(1);
+  if (taken) throw new ErpIntegrationError(409, 'ERP_CUSTOMER_ALREADY_LINKED', 'That ERP customer is already linked to another account.');
+  const { data } = await callAdapter<{ id: string; name: string }>({
+    crmTenantId: ctx.tenantId,
+    actor: ctx.uid,
+    scope: 'customers:read',
+    method: 'GET',
+    path: `/erp/v1/customers/${encodeURIComponent(erpCustomerId)}`,
+  });
+  const [mapping] = await db
+    .insert(externalRecordMappings)
+    .values({ tenantId: ctx.tenantId, integrationId: integration.id, localEntity: 'account', localId: accountId, externalEntity: ERP_CUSTOMER, externalId: data.id, syncStatus: 'linked' })
+    .returning();
+  await db.update(integrations).set({ lastSyncAt: new Date() }).where(eq(integrations.id, integration.id));
+  await writeAuditLog(ctx, 'erp.customer_linked_existing', 'account', accountId, `Linked account "${account.name}" to existing ERP customer ${data.id}.`);
+  return { mapping: mapping!, created: false };
+}
+
 export function registerErpRoutes(router: Router) {
   // Connection status for workspace admins.
   router.get('/erp/status', async (req: AuthRequest, res) => {
@@ -172,6 +217,33 @@ export function registerErpRoutes(router: Router) {
     }
   });
 
+  // Search ERP customers (to pick an existing one when linking an account). Shows which are already linked.
+  router.get('/erp/customers', async (req: AuthRequest, res) => {
+    try {
+      const ctx = await resolveTenantContext(req, res);
+      if (!ctx) return;
+      if (!requirePermission(ctx, res, 'accounts:read')) return;
+      const q = z
+        .object({ search: z.string().trim().max(60).regex(/^[\p{L}\p{N} .,&@'-]*$/u).optional(), limit: z.coerce.number().int().min(1).max(100).default(20) })
+        .safeParse(req.query);
+      if (!q.success) {
+        res.status(400).json({ error: 'Invalid customer search.' });
+        return;
+      }
+      const integration = await activeErpIntegration(ctx.tenantId);
+      const params = new URLSearchParams({ limit: String(q.data.limit), ...(q.data.search ? { search: q.data.search } : {}) });
+      const { data } = await callAdapter<{ data: Array<{ id: string; name: string }> }>({ crmTenantId: ctx.tenantId, actor: ctx.uid, scope: 'customers:read', method: 'GET', path: `/erp/v1/customers?${params}` });
+      const links = await db
+        .select({ externalId: externalRecordMappings.externalId, localId: externalRecordMappings.localId })
+        .from(externalRecordMappings)
+        .where(and(eq(externalRecordMappings.tenantId, ctx.tenantId), eq(externalRecordMappings.integrationId, integration.id), eq(externalRecordMappings.externalEntity, ERP_CUSTOMER)));
+      const linked = new Map(links.map((l) => [l.externalId, l.localId]));
+      res.json({ customers: data.data.map((c) => ({ ...c, linkedAccountId: linked.get(c.id) ?? null })) });
+    } catch (err) {
+      sendErpError(res, err, 'Failed to search ERP customers.');
+    }
+  });
+
   // Create (or reuse) the ERP customer for a CRM account.
   router.post('/accounts/:id/erp-link', async (req: AuthRequest, res) => {
     try {
@@ -183,7 +255,15 @@ export function registerErpRoutes(router: Router) {
         res.status(400).json({ error: 'Invalid account id.' });
         return;
       }
-      const r = await ensureCustomerLink(ctx, accountId);
+      const body = z.object({ erpCustomerId: erpCode.optional() }).strict().safeParse(req.body ?? {});
+      if (!body.success) {
+        res.status(400).json({ error: 'Invalid link request.' });
+        return;
+      }
+      // With erpCustomerId: link to that existing ERP customer. Without: create one in the ERP.
+      const r = body.data.erpCustomerId
+        ? await linkExistingCustomer(ctx, accountId, body.data.erpCustomerId)
+        : await ensureCustomerLink(ctx, accountId);
       res.status(r.created ? 201 : 200).json({ created: r.created, erpCustomerId: r.mapping.externalId, mapping: r.mapping });
     } catch (err) {
       sendErpError(res, err, 'Failed to link the account to the ERP.');
