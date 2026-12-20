@@ -25,6 +25,7 @@ import {
   workflows,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { userRateLimit } from './security.ts';
 import { provisionTenantWorkspace, syncFirebaseUser } from './workspace.ts';
 import { requirePermission } from './permissions.ts';
 import { resolveTenantContext, writeAuditLog, type TenantContext } from './context.ts';
@@ -46,6 +47,7 @@ import {
 
 export const crmRouter = Router();
 crmRouter.use(requireAuth);
+crmRouter.use(userRateLimit()); // per Firebase user, after authentication (C-03)
 registerCustomer360Routes(crmRouter);
 registerInvitationRoutes(crmRouter);
 registerErpRoutes(crmRouter);

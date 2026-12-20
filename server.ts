@@ -4,6 +4,8 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { crmRouter } from './src/server/crmRoutes.ts';
 import { registerErpEventReceiver } from './src/server/erp/erpEvents.ts';
+import { erpEventsRateLimit, ipRateLimit, securityHeaders, type CspMode } from './src/server/security.ts';
+import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,6 +15,14 @@ async function startServer() {
   const PORT = Number(process.env['PORT'] || 3000);
 
   app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  // Security headers and rate limits (audit finding C-03). The CSP starts as report-only (decision BD-2):
+  // set CRM_CSP_MODE=enforce once a production build has been checked in a browser.
+  const production = process.env['NODE_ENV'] === 'production';
+  const cspMode: CspMode = process.env['CRM_CSP_MODE'] === 'enforce' ? 'enforce' : 'report-only';
+  app.use(securityHeaders({ production, authDomain: firebaseConfig.authDomain, cspMode }));
+  app.use(ipRateLimit());
+  app.use(erpEventsRateLimit());
   // Signed service-to-service events from the MyMark ERP adapter. Registered before express.json()
   // because the signature covers the raw request body.
   registerErpEventReceiver(app);
