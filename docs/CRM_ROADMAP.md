@@ -15,7 +15,7 @@ Status legend: **Done** · **Partial** · **Planned** · **Blocked**.
 | R1.3 | As a user, I cannot add activity to an archived account. | **Done** (all routes touched in this branch) |
 | R1.4 | As an owner, I can invite teammates and assign them a role. | **Done** (branch `feat/workspace-invitations`, Issue #3; API in `docs/api/workspace-invitations.md`) |
 | R1.5 | AI usage limits from entitlements are enforced. | Planned |
-| R1.6 | Security headers (CSP, HSTS) and API rate limiting. | Planned |
+| R1.6 | Security headers (CSP, HSTS) and API rate limiting. | Done in code (`src/server/security.ts`); the CSP ships as report-only until checked in a browser with real Google sign-in, then `CRM_CSP_MODE=enforce`. Rate limits are per server process. |
 | R1.7 | Audit events store before/after values for updates. | Planned |
 | R1.8 | Project hygiene: README, package name, ESLint, CI running tests. | Partial (tests + test script added; CI not added — no CI config exists to extend) |
 

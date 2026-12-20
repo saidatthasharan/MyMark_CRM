@@ -23,6 +23,17 @@ describe.skipIf(!integrationEnabled)('authorisation & tenant isolation (Release 
     [{ id: oppB }] = await sql<{ id: number }>('SELECT id FROM opportunities WHERE tenant_id = $1 LIMIT 1', [tenantB]);
   });
 
+  it('rejects a revoked token and a disabled user (C-04)', async () => {
+    const supertest = (await import('supertest')).default;
+    const revoked = await supertest(app).get('/api/v1/accounts').set('Authorization', 'Bearer test:alice;revoked');
+    const disabled = await supertest(app).get('/api/v1/accounts').set('Authorization', 'Bearer test:alice;disabled');
+    expect(revoked.status).toBe(401);
+    expect(revoked.body.error).toMatch(/revoked/);
+    expect(disabled.status).toBe(401);
+    expect(disabled.body.error).toMatch(/disabled/);
+    expect((await as(app, 'alice').get('/api/v1/accounts')).status).toBe(200);
+  });
+
   it('rejects requests without a valid token', async () => {
     const supertest = (await import('supertest')).default;
     expect((await supertest(app).get('/api/v1/accounts')).status).toBe(401);
