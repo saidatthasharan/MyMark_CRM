@@ -4,6 +4,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { crmRouter } from './src/server/crmRoutes.ts';
 import { registerErpEventReceiver } from './src/server/erp/erpEvents.ts';
+import { registerConnectApi } from './src/server/connect/serviceApi.ts';
 import { erpEventsRateLimit, ipRateLimit, securityHeaders, type CspMode } from './src/server/security.ts';
 import firebaseConfig from './firebase-applet-config.json' with { type: 'json' };
 
@@ -32,6 +33,8 @@ async function startServer() {
     res.json({ status: 'ok', service: 'mymark-crm' });
   });
 
+  // Read-only API for MyMark Connect, with service tokens. Off unless CONNECT_* is set.
+  registerConnectApi(app);
   app.use('/api/v1', crmRouter);
 
   if (process.env['NODE_ENV'] !== 'production') {
