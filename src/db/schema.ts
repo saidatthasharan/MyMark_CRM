@@ -593,7 +593,17 @@ export const externalRecordMappings = pgTable(
     syncStatus: text('sync_status').notNull().default('linked'),
     lastSyncedAt: timestamp('last_synced_at').defaultNow().notNull(),
   },
-  (t) => [index('idx_ext_mappings_tenant').on(t.tenantId)]
+  (t) => [
+    index('idx_ext_mappings_tenant').on(t.tenantId),
+    // Real ERP links only (sample data uses other names): one ERP record per CRM record, and the reverse,
+    // even when two people link at the same moment.
+    uniqueIndex('uq_ext_mappings_erp_local')
+      .on(t.tenantId, t.integrationId, t.localEntity, t.localId, t.externalEntity)
+      .where(sql`${t.externalEntity} LIKE 'erpnext_%'`),
+    uniqueIndex('uq_ext_mappings_erp_external')
+      .on(t.tenantId, t.integrationId, t.externalEntity, t.externalId)
+      .where(sql`${t.externalEntity} LIKE 'erpnext_%'`),
+  ]
 );
 
 export const auditLogs = pgTable(

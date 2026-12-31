@@ -108,6 +108,7 @@ export function registerErpEventReceiver(app: Express) {
       }
       res.status(202).json({ accepted: true, matched: updated.length > 0 });
     } catch (err) {
+      seen.delete(event.id); // nothing was saved, so the adapter's retry must be handled, not dropped as a duplicate
       console.error('ERP event handling failed:', err);
       res.status(500).json({ error: 'Event handling failed.' });
     }

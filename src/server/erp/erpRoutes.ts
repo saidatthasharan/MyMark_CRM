@@ -83,6 +83,15 @@ async function findMapping(tenantId: number, integrationId: number, localEntity:
   return m ?? null;
 }
 
+/** Saves a link. If someone else saved one at the same moment, returns theirs when it is the same link, otherwise refuses. */
+async function saveMapping(values: { tenantId: number; integrationId: number; localEntity: string; localId: number; externalEntity: string; externalId: string }) {
+  const [mapping] = await db.insert(externalRecordMappings).values({ ...values, syncStatus: 'linked' }).onConflictDoNothing().returning();
+  if (mapping) return mapping;
+  const now = await findMapping(values.tenantId, values.integrationId, values.localEntity, values.localId, values.externalEntity);
+  if (now?.externalId === values.externalId) return now;
+  throw new ErpIntegrationError(409, 'ERP_LINK_CONFLICT', now ? `This record is already linked to ERP record ${now.externalId}.` : 'That ERP record is already linked to another record.');
+}
+
 /**
  * Ensures the CRM account exists in the ERP as a Customer. Idempotent at both ends:
  * an existing mapping is reused, and the adapter call carries a stable Idempotency-Key so a retry
@@ -104,21 +113,17 @@ async function ensureCustomerLink(ctx: TenantContext, accountId: number) {
     body: { name: account.name, type: 'Company' },
     idempotencyKey: idempotencyKey(ctx.tenantId, 'account', accountId),
   });
-  const [mapping] = await db
-    .insert(externalRecordMappings)
-    .values({
-      tenantId: ctx.tenantId,
-      integrationId: integration.id,
-      localEntity: 'account',
-      localId: accountId,
-      externalEntity: ERP_CUSTOMER,
-      externalId: data.id,
-      syncStatus: 'linked',
-    })
-    .returning();
+  const mapping = await saveMapping({
+    tenantId: ctx.tenantId,
+    integrationId: integration.id,
+    localEntity: 'account',
+    localId: accountId,
+    externalEntity: ERP_CUSTOMER,
+    externalId: data.id,
+  });
   await db.update(integrations).set({ lastSyncAt: new Date() }).where(eq(integrations.id, integration.id));
   await writeAuditLog(ctx, 'erp.customer_linked', 'account', accountId, `Linked account "${account.name}" to ERP customer ${data.id}.`);
-  return { mapping: mapping!, created: true, integration };
+  return { mapping, created: true, integration };
 }
 
 /**
@@ -157,13 +162,10 @@ async function linkExistingCustomer(ctx: TenantContext, accountId: number, erpCu
     method: 'GET',
     path: `/erp/v1/customers/${encodeURIComponent(erpCustomerId)}`,
   });
-  const [mapping] = await db
-    .insert(externalRecordMappings)
-    .values({ tenantId: ctx.tenantId, integrationId: integration.id, localEntity: 'account', localId: accountId, externalEntity: ERP_CUSTOMER, externalId: data.id, syncStatus: 'linked' })
-    .returning();
+  const mapping = await saveMapping({ tenantId: ctx.tenantId, integrationId: integration.id, localEntity: 'account', localId: accountId, externalEntity: ERP_CUSTOMER, externalId: data.id });
   await db.update(integrations).set({ lastSyncAt: new Date() }).where(eq(integrations.id, integration.id));
   await writeAuditLog(ctx, 'erp.customer_linked_existing', 'account', accountId, `Linked account "${account.name}" to existing ERP customer ${data.id}.`);
-  return { mapping: mapping!, created: false };
+  return { mapping, created: false };
 }
 
 export function registerErpRoutes(router: Router) {
@@ -343,18 +345,14 @@ export function registerErpRoutes(router: Router) {
         body: { customerId: link.mapping.externalId, deliveryDate: parsed.data.deliveryDate, submit: parsed.data.submit, lines: parsed.data.lines },
         idempotencyKey: idempotencyKey(ctx.tenantId, 'opportunity', oppId),
       });
-      const [mapping] = await db
-        .insert(externalRecordMappings)
-        .values({
-          tenantId: ctx.tenantId,
-          integrationId: link.integration.id,
-          localEntity: 'opportunity',
-          localId: oppId,
-          externalEntity: ERP_SALES_ORDER,
-          externalId: data.id,
-          syncStatus: 'linked',
-        })
-        .returning();
+      const mapping = await saveMapping({
+        tenantId: ctx.tenantId,
+        integrationId: link.integration.id,
+        localEntity: 'opportunity',
+        localId: oppId,
+        externalEntity: ERP_SALES_ORDER,
+        externalId: data.id,
+      });
       await db.update(integrations).set({ lastSyncAt: new Date() }).where(eq(integrations.id, link.integration.id));
       await writeAuditLog(
         ctx,

@@ -254,4 +254,40 @@ describe.skipIf(!integrationEnabled)('MyCuRe ⇄ ERP adapter integration', () =>
     const audit = await sql("SELECT count(*)::int AS n FROM audit_logs WHERE tenant_id = $1 AND action = 'erp.customer_linked_existing'", [tenantA]);
     expect(audit[0].n).toBe(1);
   });
+
+  it('E10 two people linking at once cannot give one ERP customer to two accounts', async () => {
+    const accs = await sql<{ id: number }>('SELECT id FROM accounts WHERE tenant_id = $1 AND id <> $2 ORDER BY id LIMIT 2', [tenantB, accountB]);
+    const both = await Promise.all(accs.map((a) => as(app, 'erp-bob').post(`/api/v1/accounts/${a.id}/erp-link`, { erpCustomerId: 'tenant-b:Shared Co' })));
+    expect(both.map((r) => r.status).sort()).toEqual([200, 409]);
+    const rows = await sql("SELECT count(*)::int AS n FROM external_record_mappings WHERE external_id = 'tenant-b:Shared Co'");
+    expect(rows[0].n).toBe(1);
+    // The same account created twice at once ends with one link and no error.
+    const [free] = await sql<{ id: number }>("SELECT id FROM accounts a WHERE tenant_id = $1 AND NOT EXISTS (SELECT 1 FROM external_record_mappings m WHERE m.tenant_id = $1 AND m.local_entity = 'account' AND m.external_entity = 'erpnext_customer' AND m.local_id = a.id) LIMIT 1", [tenantB]);
+    const twice = await Promise.all([1, 2].map(() => as(app, 'erp-bob').post(`/api/v1/accounts/${free.id}/erp-link`)));
+    expect(twice.every((r) => r.status < 300)).toBe(true);
+    // The database itself refuses a second link, whatever the timing.
+    await expect(sql("INSERT INTO external_record_mappings (tenant_id, integration_id, local_entity, local_id, external_entity, external_id) SELECT tenant_id, integration_id, local_entity, local_id + 100000, external_entity, external_id FROM external_record_mappings WHERE external_id = 'tenant-b:Shared Co'")).rejects.toThrow(/uq_ext_mappings_erp_external/);
+  });
+
+  it('E11 an event that could not be saved is handled when the adapter sends it again', async () => {
+    const [{ external_id: name }] = await sql<{ external_id: string }>("SELECT external_id FROM external_record_mappings WHERE tenant_id = $1 AND external_entity = 'erpnext_customer' LIMIT 1", [tenantA]);
+    const raw = JSON.stringify({ id: randomUUID(), tenantId: 'tenant-a', type: 'erp.customer.updated', occurredAt: new Date().toISOString(), data: { erpDoctype: 'Customer', erpName: name, mymarkRef: null } });
+    const send = () => {
+      const ts = String(Math.floor(Date.now() / 1000));
+      return request(app).post('/api/integrations/erp/events').set('Content-Type', 'application/json').set('X-MyMark-Timestamp', ts)
+        .set('X-MyMark-Signature', 'v1=' + createHmac('sha256', EVENTS_KEY).update(`${ts}.${raw}`).digest('hex')).send(raw);
+    };
+    await sql('ALTER TABLE external_record_mappings RENAME TO mappings_away');
+    try { expect((await send()).status).toBe(500); } finally { await sql('ALTER TABLE mappings_away RENAME TO external_record_mappings'); }
+    const again = await send();
+    expect(again.status).toBe(202);
+    expect(again.body.matched).toBe(true);
+  });
+
+  it('E12 a user who is not active gets no access', async () => {
+    await sql("UPDATE users SET status = 'inactive' WHERE uid = 'erp-victor'");
+    expect((await as(app, 'erp-victor').get('/api/v1/accounts')).status).toBe(403);
+    await sql("UPDATE users SET status = 'active' WHERE uid = 'erp-victor'");
+    expect((await as(app, 'erp-victor').get('/api/v1/accounts')).status).toBe(200);
+  });
 });
