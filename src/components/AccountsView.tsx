@@ -57,6 +57,29 @@ export function AccountsView({
   const [listError, setListError] = useState<string | null>(null);
   const [detailError, setDetailError] = useState<string | null>(null);
   const canWriteAccounts = permissions.includes('accounts:write');
+  const canManageSupplierTypes = permissions.includes('integrations:manage');
+  const [updatingRelationshipId, setUpdatingRelationshipId] = useState<number | null>(null);
+
+  const updateRelationshipType = async (
+    accountId: number,
+    relationshipType: 'customer' | 'supplier' | 'partner' | 'other'
+  ) => {
+    setUpdatingRelationshipId(accountId);
+    setListError(null);
+    try {
+      const result = await apiRequest<{ account: AccountRecord }>(
+        `/api/v1/accounts/${accountId}/relationship-type`,
+        { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ relationshipType }) }
+      );
+      setAccounts((current) => current.map((account) =>
+        account.id === accountId ? { ...account, customFields: result.account.customFields } : account
+      ));
+    } catch (err) {
+      setListError(errorMessage(err, 'Could not update the account relationship type.'));
+    } finally {
+      setUpdatingRelationshipId(null);
+    }
+  };
 
   const loadAccounts = async () => {
     setLoading(true);
@@ -203,6 +226,7 @@ export function AccountsView({
               <th className="py-3 px-4">Account</th>
               <th className="py-3 px-4">Status</th>
               <th className="py-3 px-4">Territory / City</th>
+              <th className="py-3 px-4">Relationship</th>
               <th className="py-3 px-4 text-right">Open Pipeline</th>
               <th className="py-3 px-4 text-right">Commitments</th>
               <th className="py-3 px-4 text-right">Health</th>
@@ -212,13 +236,13 @@ export function AccountsView({
           <tbody className="divide-y divide-slate-100 text-sm">
             {loading ? (
               <tr>
-                <td colSpan={7} className="py-10 text-center text-slate-400">
+                <td colSpan={8} className="py-10 text-center text-slate-400">
                   Loading accounts...
                 </td>
               </tr>
             ) : filtered.length === 0 ? (
               <tr>
-                <td colSpan={7} className="py-12 text-center text-slate-500">
+                <td colSpan={8} className="py-12 text-center text-slate-500">
                   No accounts match your filter. Create your first customer account to launch Customer 360.
                 </td>
               </tr>
@@ -250,6 +274,26 @@ export function AccountsView({
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-600">
                     {acc.city || '—'} {acc.territory ? `· ${acc.territory}` : ''}
+                  </td>
+                  <td className="py-3 px-4" onClick={(event) => event.stopPropagation()}>
+                    {canManageSupplierTypes ? (
+                      <select
+                        aria-label={`Relationship type for ${acc.name}`}
+                        value={(['customer', 'supplier', 'partner', 'other'].includes(acc.customFields?.mymark_relationship_type)
+                          ? acc.customFields.mymark_relationship_type
+                          : 'other')}
+                        disabled={updatingRelationshipId === acc.id}
+                        onChange={(event) => updateRelationshipType(acc.id, event.target.value as 'customer' | 'supplier' | 'partner' | 'other')}
+                        className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 disabled:opacity-50"
+                      >
+                        <option value="customer">Customer</option>
+                        <option value="supplier">Supplier</option>
+                        <option value="partner">Partner</option>
+                        <option value="other">Other</option>
+                      </select>
+                    ) : (
+                      <span className="text-xs capitalize text-slate-600">{acc.customFields?.mymark_relationship_type || 'Unclassified'}</span>
+                    )}
                   </td>
                   <td className="py-3 px-4 text-right font-mono tabular-nums text-xs text-slate-900">
                     {formatCurrency(acc.openOpportunityValue ?? 0, currency)}
