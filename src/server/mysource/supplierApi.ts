@@ -3,7 +3,7 @@ import type { Express, Request, Response } from 'express';
 import { and, desc, eq, ilike, isNull, or, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../../db/index.ts';
-import { accounts, contacts } from '../../db/schema.ts';
+import { accounts, contacts, integrations } from '../../db/schema.ts';
 
 const TOKEN_AUDIENCE = 'mymark-mycure-api';
 const MAX_TOKEN_TTL_SECONDS = 120;
@@ -118,10 +118,22 @@ const listQuerySchema = z.object({
 
 const supplierFilter = sql`${accounts.customFields}->>'mymark_relationship_type' = 'supplier'`;
 
+async function mySourceIntegrationEnabled(tenantId: number): Promise<boolean> {
+  const [row] = await db.select({ status: integrations.status }).from(integrations).where(and(
+    eq(integrations.tenantId, tenantId),
+    eq(integrations.productKey, 'procure_iq'),
+  )).limit(1);
+  return Boolean(row && row.status !== 'disconnected');
+}
+
 export function registerMySourceSupplierApi(app: Express) {
   app.get('/api/integrations/mysource/v1/suppliers', async (req, res) => {
     const claims = authenticate(req, res);
     if (!claims) return;
+    if (!await mySourceIntegrationEnabled(claims.crm_tenant_id)) {
+      res.status(403).json({ error: 'MySource integration is not enabled for this MyCuRe workspace.' });
+      return;
+    }
     const parsed = listQuerySchema.safeParse(req.query);
     if (!parsed.success) {
       res.status(400).json({ error: 'Invalid supplier search parameters.' });
@@ -161,6 +173,10 @@ export function registerMySourceSupplierApi(app: Express) {
   app.get('/api/integrations/mysource/v1/suppliers/:id', async (req, res) => {
     const claims = authenticate(req, res);
     if (!claims) return;
+    if (!await mySourceIntegrationEnabled(claims.crm_tenant_id)) {
+      res.status(403).json({ error: 'MySource integration is not enabled for this MyCuRe workspace.' });
+      return;
+    }
     const id = Number(req.params['id']);
     if (!Number.isSafeInteger(id) || id <= 0) {
       res.status(400).json({ error: 'Invalid supplier ID.' });
