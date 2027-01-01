@@ -279,9 +279,12 @@ export function AccountsView({
                     {canManageSupplierTypes ? (
                       <select
                         aria-label={`Relationship type for ${acc.name}`}
-                        value={(['customer', 'supplier', 'partner', 'other'].includes(acc.customFields?.mymark_relationship_type)
+                        value={acc.customFields?.mymark_relationship_type === 'customer' ||
+                          acc.customFields?.mymark_relationship_type === 'supplier' ||
+                          acc.customFields?.mymark_relationship_type === 'partner' ||
+                          acc.customFields?.mymark_relationship_type === 'other'
                           ? acc.customFields.mymark_relationship_type
-                          : 'other')}
+                          : 'other'}
                         disabled={updatingRelationshipId === acc.id}
                         onChange={(event) => updateRelationshipType(acc.id, event.target.value as 'customer' | 'supplier' | 'partner' | 'other')}
                         className="rounded-md border border-slate-200 bg-white px-2 py-1.5 text-xs text-slate-700 disabled:opacity-50"
