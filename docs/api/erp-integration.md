@@ -102,4 +102,4 @@ These are machine-to-machine endpoints authenticated with a short-lived HS256 be
 | `MYSOURCE_CLIENT_SECRET` | Dedicated HS256 key (minimum 32 characters; one key per environment) |
 | `MYSOURCE_TENANT_MAP_JSON` | JSON object mapping MySource organisation IDs to unique MyCuRe numeric tenant IDs, e.g. `{"org-demo-001":42}` |
 
-No supplier data is shared until the MyCuRe operator configures the mapping and a MySource service identity. Supplier and contact records are read-only through this API; create/update operations remain in MyCuRe.
+No supplier data is shared until the MyCuRe operator configures the mapping and a MySource service identity, and the workspace's existing `procure_iq` integration is not disconnected. Supplier and contact records are read-only through this API; create/update operations remain in MyCuRe.
