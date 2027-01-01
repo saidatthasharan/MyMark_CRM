@@ -90,7 +90,14 @@ function bearer(req: Request): string | undefined {
   return header?.startsWith('Bearer ') ? header.slice(7).trim() : undefined;
 }
 
-function authenticate(req: Request, res: Response, settings: MySourceServiceSettings | null): ServiceClaims | null {
+function authenticate(req: Request, res: Response): ServiceClaims | null {
+  let settings: MySourceServiceSettings | null;
+  try { settings = readMySourceServiceSettings(); }
+  catch (error) {
+    console.error('MySource service configuration is invalid:', error);
+    res.status(503).json({ error: 'MySource supplier API is not configured.' });
+    return null;
+  }
   if (!settings) {
     res.status(503).json({ error: 'MySource supplier API is not configured.' });
     return null;
@@ -113,7 +120,7 @@ const supplierFilter = sql`${accounts.customFields}->>'mymark_relationship_type'
 
 export function registerMySourceSupplierApi(app: Express) {
   app.get('/api/integrations/mysource/v1/suppliers', async (req, res) => {
-    const claims = authenticate(req, res, readMySourceServiceSettings());
+    const claims = authenticate(req, res);
     if (!claims) return;
     const parsed = listQuerySchema.safeParse(req.query);
     if (!parsed.success) {
