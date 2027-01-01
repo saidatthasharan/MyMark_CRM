@@ -3,6 +3,8 @@ import express from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { crmRouter } from './src/server/crmRoutes.ts';
+import { registerErpEventReceiver } from './src/server/erp/erpEvents.ts';
+import { registerMySourceSupplierApi } from './src/server/mysource/supplierApi.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -12,7 +14,13 @@ async function startServer() {
   const PORT = Number(process.env['PORT'] || 3000);
 
   app.set('trust proxy', 1);
+  // Signed service-to-service events from the MyMark ERP adapter. Registered before express.json()
+  // because the signature covers the raw request body.
+  registerErpEventReceiver(app);
   app.use(express.json({ limit: '1mb' }));
+  // Machine-to-machine supplier reads for MySource. Uses a dedicated HS256 service identity,
+  // operator-controlled tenant map and suppliers:read-only scope (not Firebase user auth).
+  registerMySourceSupplierApi(app);
 
   app.get('/api/health', (_req, res) => {
     res.json({ status: 'ok', service: 'mymark-crm' });
