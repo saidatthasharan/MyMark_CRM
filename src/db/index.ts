@@ -8,13 +8,22 @@ declare global {
 
 export const createPool = () => {
   if (!global._postgresPool) {
+    // On Netlify (test deployment) the managed database URL is provided as NETLIFY_DB_URL.
+    // Elsewhere the existing SQL_* variables are used unchanged.
+    const netlifyDbUrl = process.env['NETLIFY_DB_URL'];
     global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
+      ...(netlifyDbUrl
+        ? { connectionString: netlifyDbUrl }
+        : {
+            host: process.env['SQL_HOST'],
+            user: process.env['SQL_USER'],
+            password: process.env['SQL_PASSWORD'],
+            database: process.env['SQL_DB_NAME'],
+          }),
       max: 10,
       connectionTimeoutMillis: 15000,
+      // Netlify closes idle outbound connections after 60 s; release ours first.
+      idleTimeoutMillis: 30000,
     });
 
     global._postgresPool.on('error', (err) => {
