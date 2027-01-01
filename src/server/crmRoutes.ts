@@ -820,6 +820,56 @@ crmRouter.post('/accounts', async (req: AuthRequest, res) => {
   }
 });
 
+// Explicitly classify a CRM account for the MySource supplier directory.
+crmRouter.patch('/accounts/:id/relationship-type', async (req: AuthRequest, res) => {
+  try {
+    const ctx = await resolveTenantContext(req, res);
+    if (!ctx) return;
+    if (!requirePermission(ctx, res, 'integrations:manage')) return;
+    const accountId = Number(req.params['id']);
+    if (!Number.isSafeInteger(accountId) || accountId <= 0) {
+      res.status(400).json({ error: 'Invalid account ID.' });
+      return;
+    }
+    const parsed = z.object({
+      relationshipType: z.enum(['customer', 'supplier', 'partner', 'other']),
+    }).strict().safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: 'A valid relationship type is required.' });
+      return;
+    }
+    const [account] = await db.select().from(accounts).where(and(
+      eq(accounts.id, accountId),
+      eq(accounts.tenantId, ctx.tenantId),
+      isNull(accounts.deletedAt),
+    )).limit(1);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const customFields = { ...(account.customFields ?? {}), mymark_relationship_type: parsed.data.relationshipType };
+    const [updated] = await db.update(accounts).set({
+      customFields,
+      updatedAt: new Date(),
+    }).where(and(
+      eq(accounts.id, accountId),
+      eq(accounts.tenantId, ctx.tenantId),
+      isNull(accounts.deletedAt),
+    )).returning();
+    await writeAuditLog(
+      ctx,
+      'account.relationship_type_updated',
+      'account',
+      accountId,
+      `Changed account "${account.name}" relationship type to ${parsed.data.relationshipType}.`,
+    );
+    res.json({ account: updated });
+  } catch (error) {
+    console.error('Update account relationship type failed:', error);
+    res.status(500).json({ error: 'Failed to update account relationship type.' });
+  }
+});
+
 crmRouter.get('/accounts/:id', async (req: AuthRequest, res) => {
   try {
     const ctx = await resolveTenantContext(req, res);
