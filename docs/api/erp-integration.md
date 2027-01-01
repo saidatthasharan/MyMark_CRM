@@ -70,3 +70,36 @@ These are environment variable names only. Values belong in the deployment's sec
 - No UI yet; this is the server API only.
 - The won-opportunity flow needs ERP item codes from the caller. There is no product mapping between CRM and ERP yet.
 - Account updates are not pushed to the ERP after the first link. Customer edits made in the ERP are recorded as events but not copied back.
+
+## MySource supplier directory API
+
+MySource can read supplier organisations and their contact directory from MyCuRe without using Firebase user tokens or accessing the CRM database directly.
+
+### Supplier classification
+
+A MyCuRe workspace admin classifies an existing account using:
+
+`PATCH /api/v1/accounts/:id/relationship-type`
+
+Body: `{"relationshipType":"supplier"}`
+
+Allowed values are `customer`, `supplier`, `partner` and `other`. This endpoint requires the existing `integrations:manage` permission, is tenant-scoped, and writes an audit event. It stores the classification in the existing account `customFields.mymark_relationship_type` JSONB field; no migration is required. Only accounts explicitly classified as `supplier` are exposed to MySource.
+
+### Service endpoints
+
+| Method and path | Scope | What it does |
+|---|---|---|
+| `GET /api/integrations/mysource/v1/suppliers?search=&limit=&offset=` | `suppliers:read` | Lists active accounts classified as suppliers in the mapped MyCuRe workspace. |
+| `GET /api/integrations/mysource/v1/suppliers/:id` | `suppliers:read` | Returns one supplier and its active contact directory. |
+
+These are machine-to-machine endpoints authenticated with a short-lived HS256 bearer token. The token audience is `mymark-mycure-api`, issuer is the configured MySource client ID, and scope must be exactly `suppliers:read`. MyCuRe validates the HMAC signature, token lifetime (maximum 120 seconds), source organisation ID and the operator-controlled tenant map. The CRM tenant is never accepted from a query parameter, request body or URL.
+
+### Configuration
+
+| Name | Meaning |
+|---|---|
+| `MYSOURCE_CLIENT_ID` | MySource service identity registered with MyCuRe |
+| `MYSOURCE_CLIENT_SECRET` | Dedicated HS256 key (minimum 32 characters; one key per environment) |
+| `MYSOURCE_TENANT_MAP_JSON` | JSON object mapping MySource organisation IDs to unique MyCuRe numeric tenant IDs, e.g. `{"org-demo-001":42}` |
+
+No supplier data is shared until the MyCuRe operator configures the mapping and a MySource service identity. Supplier and contact records are read-only through this API; create/update operations remain in MyCuRe.
