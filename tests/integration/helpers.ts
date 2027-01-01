@@ -7,10 +7,21 @@ import { vi } from 'vitest';
 
 vi.mock('../../src/lib/firebase-admin.ts', () => ({
   adminAuth: {
-    verifyIdToken: async (token: string) => {
+    // Token formats: "test:<uid>" (verified <uid>@example.test),
+    // optionally followed by ";email=<address>", ";unverified", ";revoked" or ";disabled".
+    // ";revoked" and ";disabled" behave like Firebase with checkRevoked = true (audit finding C-04).
+    verifyIdToken: async (token: string, checkRevoked?: boolean) => {
       if (!token.startsWith('test:')) throw new Error('invalid test token');
-      const uid = token.slice('test:'.length);
-      return { uid, email: `${uid}@example.test`, name: uid };
+      const [uid, ...opts] = token.slice('test:'.length).split(';');
+      if (checkRevoked && opts.includes('revoked')) throw Object.assign(new Error('revoked'), { code: 'auth/id-token-revoked' });
+      if (checkRevoked && opts.includes('disabled')) throw Object.assign(new Error('disabled'), { code: 'auth/user-disabled' });
+      const emailOpt = opts.find((o) => o.startsWith('email='));
+      return {
+        uid,
+        email: emailOpt ? emailOpt.slice('email='.length) : `${uid}@example.test`,
+        email_verified: !opts.includes('unverified'),
+        name: uid,
+      };
     },
   },
 }));

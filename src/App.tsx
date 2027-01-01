@@ -23,6 +23,8 @@ import { LeadsView } from './components/LeadsView.tsx';
 import { OpportunitiesView } from './components/OpportunitiesView.tsx';
 import { ExecutionView } from './components/ExecutionView.tsx';
 import { WorkspaceAdminView } from './components/WorkspaceAdminView.tsx';
+import { AcceptInvitationScreen } from './components/AcceptInvitationScreen.tsx';
+import { captureInviteTokenFromUrl, clearPendingInviteToken } from './lib/inviteToken.ts';
 import { CopilotDrawer } from './components/CopilotDrawer.tsx';
 import { CommandSearchModal } from './components/CommandSearchModal.tsx';
 
@@ -60,6 +62,8 @@ export default function App() {
   const [copilotPrompt, setCopilotPrompt] = useState<string | undefined>(undefined);
   const [searchOpen, setSearchOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  // Invitation token from a /#invite=… link (moved to sessionStorage and removed from the address bar).
+  const [pendingInvite, setPendingInvite] = useState<string | null>(() => captureInviteTokenFromUrl());
 
   const loadBootstrap = useCallback(async () => {
     setLoadingBootstrap(true);
@@ -124,7 +128,7 @@ export default function App() {
   }
 
   if (!fbUser) {
-    return <SignInScreen />;
+    return <SignInScreen invitationPending={pendingInvite !== null} />;
   }
 
   if (loadingBootstrap && !bootstrap) {
@@ -161,6 +165,25 @@ export default function App() {
           </div>
         </div>
       </div>
+    );
+  }
+
+  if (pendingInvite && bootstrap) {
+    const dismissInvite = () => {
+      clearPendingInviteToken();
+      setPendingInvite(null);
+    };
+    return (
+      <AcceptInvitationScreen
+        token={pendingInvite}
+        signedInEmail={bootstrap.user.email}
+        currentWorkspaceName={bootstrap.tenant?.name ?? null}
+        onDismiss={dismissInvite}
+        onJoined={async () => {
+          dismissInvite();
+          await loadBootstrap();
+        }}
+      />
     );
   }
 

@@ -24,12 +24,22 @@ export const requireAuth = async (
   }
 
   try {
-    req.user = await adminAuth.verifyIdToken(token);
+    // checkRevoked (audit finding C-04): a token of a signed-out (revoked) or disabled user is refused at once,
+    // not only when it expires. This costs one call from the server to Firebase per request.
+    req.user = await adminAuth.verifyIdToken(token, true);
     next();
     return;
   } catch (error) {
-    console.error('Error verifying Firebase ID token:', error);
-    res.status(401).json({ error: 'Unauthorized: Invalid token' });
+    const code = (error as { code?: unknown } | null)?.code;
+    // Log the error code only: never the token.
+    console.error('Firebase ID token rejected:', typeof code === 'string' ? code : 'unknown error');
+    const message =
+      code === 'auth/id-token-revoked'
+        ? 'Unauthorized: Token revoked. Please sign in again.'
+        : code === 'auth/user-disabled'
+          ? 'Unauthorized: User disabled'
+          : 'Unauthorized: Invalid token';
+    res.status(401).json({ error: message });
     return;
   }
 };

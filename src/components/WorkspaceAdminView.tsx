@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Shield, SlidersHorizontal, Webhook, Workflow } from 'lucide-react';
 import { apiRequest, formatDateShort } from '../lib/api.ts';
+import { MembersPanel } from './workspace/MembersPanel.tsx';
 import type {
   AuditLogRecord,
   CommercialMode,
@@ -357,6 +358,9 @@ export function WorkspaceAdminView({
           </div>
         </div>
       </div>
+
+      {/* Members & invitations — only for roles that can manage the workspace (enforced again by the API). */}
+      {bootstrap.user.permissions.includes('workspace:manage') && <MembersPanel />}
 
       {/* Configurable Entitlements Matrix */}
       <div className="bg-white border border-slate-200 rounded-xl p-6">

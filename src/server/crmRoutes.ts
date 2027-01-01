@@ -25,10 +25,13 @@ import {
   workflows,
 } from '../db/schema.ts';
 import { requireAuth, type AuthRequest } from '../middleware/auth.ts';
+import { userRateLimit } from './security.ts';
 import { provisionTenantWorkspace, syncFirebaseUser } from './workspace.ts';
 import { requirePermission } from './permissions.ts';
 import { resolveTenantContext, writeAuditLog, type TenantContext } from './context.ts';
 import { decorateCommitments, registerCustomer360Routes } from './customer360.ts';
+import { registerInvitationRoutes } from './invitationRoutes.ts';
+import { registerErpRoutes } from './erp/erpRoutes.ts';
 import { findActiveAccount, validateLinkedRecords } from './recordGuards.ts';
 import {
   deriveCommitmentStatus,
@@ -44,7 +47,10 @@ import {
 
 export const crmRouter = Router();
 crmRouter.use(requireAuth);
+crmRouter.use(userRateLimit()); // per Firebase user, after authentication (C-03)
 registerCustomer360Routes(crmRouter);
+registerInvitationRoutes(crmRouter);
+registerErpRoutes(crmRouter);
 
 function isSafeHttpUrl(url: string | undefined | null): boolean {
   if (!url) return true;

@@ -1,0 +1,3 @@
+-- Stops with an error, changing nothing, if a database already holds duplicate ERP links. A person must then choose which link is right.
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_ext_mappings_erp_local" ON "external_record_mappings" USING btree ("tenant_id","integration_id","local_entity","local_id","external_entity") WHERE "external_record_mappings"."external_entity" LIKE 'erpnext_%';--> statement-breakpoint
+CREATE UNIQUE INDEX IF NOT EXISTS "uq_ext_mappings_erp_external" ON "external_record_mappings" USING btree ("tenant_id","integration_id","external_entity","external_id") WHERE "external_record_mappings"."external_entity" LIKE 'erpnext_%';

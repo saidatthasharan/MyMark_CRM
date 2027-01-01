@@ -378,3 +378,45 @@ export interface CopilotResponse {
     rationale: string;
   } | null;
 }
+
+// ---------------------------------------------------------------------------
+// R1.4 — Workspace members & invitations (docs/api/workspace-invitations.md)
+// ---------------------------------------------------------------------------
+export type InvitableRoleSlug = 'admin' | 'manager' | 'rep' | 'viewer';
+export type InvitationStatus = 'pending' | 'accepted' | 'revoked' | 'expired';
+
+export interface WorkspaceMember {
+  id: number;
+  fullName: string;
+  email: string;
+  status: string;
+  lastLoginAt: string | null;
+  joinedAt: string;
+  roleSlug: string | null;
+  roleName: string | null;
+  isYou: boolean;
+}
+
+export interface WorkspaceInvitation {
+  id: number;
+  email: string;
+  roleSlug: string;
+  roleName: string;
+  status: InvitationStatus;
+  expiresAt: string;
+  createdAt: string;
+  lastSentAt: string;
+  sendCount: number;
+  invitedByName: string | null;
+  acceptedAt: string | null;
+  acceptedByName: string | null;
+  revokedAt: string | null;
+}
+
+export interface InvitationPreview {
+  workspaceName: string;
+  roleName: string;
+  invitedEmailHint: string;
+  expiresAt: string;
+  status: InvitationStatus;
+}

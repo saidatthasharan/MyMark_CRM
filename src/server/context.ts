@@ -28,6 +28,11 @@ export async function resolveTenantContext(
     picture: fbUser.picture,
   });
 
+  if (dbUser.status !== 'active') {
+    res.status(403).json({ error: 'This account is not active. Contact your workspace administrator.' });
+    return null;
+  }
+
   if (!dbUser.tenantId) {
     res.status(409).json({ error: 'Workspace onboarding required before accessing CRM data.' });
     return null;
