@@ -159,7 +159,7 @@ export function registerMySourceSupplierApi(app: Express) {
   });
 
   app.get('/api/integrations/mysource/v1/suppliers/:id', async (req, res) => {
-    const claims = authenticate(req, res, readMySourceServiceSettings());
+    const claims = authenticate(req, res);
     if (!claims) return;
     const id = Number(req.params['id']);
     if (!Number.isSafeInteger(id) || id <= 0) {
