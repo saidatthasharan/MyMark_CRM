@@ -40,7 +40,7 @@ export function readMySourceServiceSettings(env: NodeJS.ProcessEnv = process.env
   }
   const entries = Object.entries(parsed as Record<string, unknown>);
   if (!entries.length || entries.some(([orgId, tenantId]) =>
-    !/^[a-zA-Z0-9-]{1,80}$/.test(orgId) || !Number.isSafeInteger(tenantId) || Number(tenantId) <= 0
+    !/^[a-zA-Z0-9-]{1,80}$/.test(orgId) || typeof tenantId !== 'number' || !Number.isSafeInteger(tenantId) || tenantId <= 0
   )) {
     throw new Error('MYSOURCE_TENANT_MAP_JSON must map MySource organisation IDs to positive MyCuRe tenant IDs.');
   }
